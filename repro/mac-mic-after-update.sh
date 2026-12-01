@@ -22,6 +22,10 @@ ID=dev.hehehai.voxtnew
 TEAM=Q7TESTTEAM
 OLD_V=2.1.5-beta.1 NEW_V=2.1.5-beta.2
 APP=/Applications/Voxt.app
+# The runner's own architecture: arm64, or x86_64 on an Intel runner (Go and MyGo call it amd64).
+ARCH="$(uname -m)"
+GOARCH=arm64
+[[ "$ARCH" == x86_64 ]] && GOARCH=amd64
 WORK="$(mktemp -d)"
 KC="$WORK/repro.keychain-db"
 PASS="repro-$$"
@@ -44,7 +48,7 @@ cp "$VOXT/helper/Support/Info.plist" "$WORK/Info.plist"
 
 note "environment"
 {
-  sw_vers; uname -a; csrutil status; xcodebuild -version; go version
+  sw_vers; uname -a; echo "build: darwin/$GOARCH"; csrutil status; xcodebuild -version; go version
 } >"$OUT/env.txt" 2>&1
 
 note "a self-signed code signing identity, team $TEAM"
@@ -75,14 +79,14 @@ build() {
     cp "$WORK/Info.plist" helper/Support/Info.plist
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $v" helper/Support/Info.plist
     # SwiftPM does not relink when only the embedded Info.plist changed: remove the binary first.
-    bin="$(cd helper && swift build -c release --arch arm64 --show-bin-path)/voxtnew-helper"
+    bin="$(cd helper && swift build -c release --arch "$ARCH" --show-bin-path)/voxtnew-helper"
     rm -f "$bin"
-    (cd helper && swift build -c release --arch arm64)
+    (cd helper && swift build -c release --arch "$ARCH")
     grep -a -A1 '<key>CFBundleShortVersionString</key>' "$bin" | grep -q "<string>$v</string>" ||
       { echo "the helper was not linked with version $v"; exit 1; }
-    mkdir -p resources/darwin-arm64/helper
-    cp -f "$bin" resources/darwin-arm64/helper/voxtnew-helper
-    GOFLAGS="${GOFLAGS:-} -tags=micprobe" go tool mygo build -platform darwin/arm64 -skip-dmg -o "$WORK/out-$v"
+    mkdir -p "resources/darwin-$GOARCH/helper"
+    cp -f "$bin" "resources/darwin-$GOARCH/helper/voxtnew-helper"
+    GOFLAGS="${GOFLAGS:-} -tags=micprobe" go tool mygo build -platform "darwin/$GOARCH" -skip-dmg -o "$WORK/out-$v"
   ) >"$log" 2>&1 || { tail -40 "$log" >&2; return 1; }
   app="$(find "$WORK/out-$v" -maxdepth 3 -name Voxt.app -type d | head -1)"
   [[ -n "$app" ]] || { echo "no Voxt.app in $WORK/out-$v" >&2; return 1; }

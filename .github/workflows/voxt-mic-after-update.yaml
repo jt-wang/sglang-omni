@@ -8,19 +8,23 @@ on:
   push:
     branches: [voxt-mic-after-update]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub-hosted macOS runner (macos-26, or an Intel one such as macos-26-intel when arm64 runners are short)"
+        default: macos-26
 
 permissions:
   contents: read
 
 concurrency:
-  group: voxt-mic-after-update-${{ github.ref }}
+  group: voxt-mic-after-update-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
   cancel-in-progress: true
 
 jobs:
   repro:
-    name: update while running
+    name: update while running (${{ inputs.runner || 'macos-26' }})
     if: github.ref == 'refs/heads/voxt-mic-after-update'
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
