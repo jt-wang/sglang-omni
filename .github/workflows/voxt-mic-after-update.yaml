@@ -42,7 +42,7 @@ jobs:
           cache-dependency-path: Voxt/go.sum
 
       - name: Reproduce
-        run: repro/mac-mic-after-update.sh --out "$RUNNER_TEMP/evidence"
+        run: repro/mac-mic-after-update.sh --out "$RUNNER_TEMP/evidence" --assert
 
       - name: Upload the evidence
         if: always()

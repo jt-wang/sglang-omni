@@ -15,10 +15,10 @@ The check runs on GitHub Actions macOS runners
   one team's releases are.
 - The old version gets the microphone on the disposable runner (`repro/tcc-grant.sh`), and
   BlackHole provides the input.
-- While the old version runs, its bundle is swapped exactly as the updater does it
-  (`Voxt/third_party/mygo/updater.go`, `swapBundle`). The script records before and after the
-  swap, then after a restart. Two controls run alongside: the same swap with the old bundle kept
-  on disk, and no update at all.
+- Scenario A runs MyGo's real updater inside the running app against a local HTTPS feed.
+  The app records before and after installing the update, then again after a restart.
+  CI uses `--assert` to fail the run if the running app cannot record after the update.
+  The two controls keep the old bundle on disk during a simulated swap, or skip the update entirely.
 
 Each run uploads its evidence (probe answers, `codesign` of the running processes and the bundle,
 the TCC log) as an artifact.

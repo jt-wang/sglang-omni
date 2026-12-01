@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,24 +34,28 @@ func init() { micProbe = runMicProbe }
 
 // probeResult is one request's answer.
 type probeResult struct {
-	N              int             `json:"n"`
-	At             string          `json:"at"`
-	PID            int             `json:"pid"`
-	Version        string          `json:"version"`
-	DiskVersion    string          `json:"diskVersion"`
-	Stale          bool            `json:"stale"`
-	HelperState    string          `json:"helperState"`
-	HelperPID      int             `json:"helperPID"`
-	HelperErr      string          `json:"helperErr,omitempty"`
-	Permissions    json.RawMessage `json:"permissions"`
-	PermissionsErr string          `json:"permissionsErr,omitempty"`
-	CaptureOK      bool            `json:"captureOK"`
-	Result         json.RawMessage `json:"result,omitempty"`
-	Started        json.RawMessage `json:"started,omitempty"`
-	Frames         int             `json:"frames"`
-	ErrCode        string          `json:"errCode,omitempty"`
-	ErrMessage     string          `json:"errMessage,omitempty"`
-	ErrData        json.RawMessage `json:"errData,omitempty"`
+	N                int             `json:"n"`
+	At               string          `json:"at"`
+	PID              int             `json:"pid"`
+	Version          string          `json:"version"`
+	DiskVersion      string          `json:"diskVersion"`
+	Stale            bool            `json:"stale"`
+	UpdaterEnabled   bool            `json:"updaterEnabled"`
+	UpdateFound      string          `json:"updateFound"`
+	UpdateCheckErr   string          `json:"updateCheckErr"`
+	UpdateInstallErr string          `json:"updateInstallErr"`
+	HelperState      string          `json:"helperState"`
+	HelperPID        int             `json:"helperPID"`
+	HelperErr        string          `json:"helperErr,omitempty"`
+	Permissions      json.RawMessage `json:"permissions"`
+	PermissionsErr   string          `json:"permissionsErr,omitempty"`
+	CaptureOK        bool            `json:"captureOK"`
+	Result           json.RawMessage `json:"result,omitempty"`
+	Started          json.RawMessage `json:"started,omitempty"`
+	Frames           int             `json:"frames"`
+	ErrCode          string          `json:"errCode,omitempty"`
+	ErrMessage       string          `json:"errMessage,omitempty"`
+	ErrData          json.RawMessage `json:"errData,omitempty"`
 }
 
 func runMicProbe(dir string) int {
@@ -96,11 +101,21 @@ func runMicProbe(dir string) int {
 			say("quit")
 			return 0
 		}
-		if _, err := os.Stat(filepath.Join(dir, "req-"+strconv.Itoa(n))); err != nil {
+		req, err := os.ReadFile(filepath.Join(dir, "req-"+strconv.Itoa(n)))
+		if errors.Is(err, os.ErrNotExist) {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		r := probeOnce(sup, n, running, stale(), diskVersion())
+		if err != nil {
+			say("req-%d: %v", n, err)
+			return 1
+		}
+		r := probeResult{N: n, At: time.Now().UTC().Format(time.RFC3339Nano), PID: os.Getpid(), Version: running, UpdaterEnabled: mygo.Updater.Enabled()}
+		if strings.TrimSpace(string(req)) == "update" {
+			r.installUpdate()
+		}
+		r.Stale, r.DiskVersion = stale(), diskVersion()
+		r.capture(sup)
 		say("req-%d: capture ok %v, %s %s", n, r.CaptureOK, r.ErrCode, r.ErrMessage)
 		if err := writeJSON(filepath.Join(dir, "res-"+strconv.Itoa(n)+".json"), r); err != nil {
 			say("res-%d: %v", n, err)
@@ -110,11 +125,26 @@ func runMicProbe(dir string) int {
 	}
 }
 
-// probeOnce asks the helper for its permissions, then records a second.
-func probeOnce(sup helper.Supervisor, n int, running string, stale bool, disk string) probeResult {
+func (r *probeResult) installUpdate() {
+	mygo.Updater.SetPrereleases(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	up, err := mygo.Updater.Check(ctx)
+	if err != nil {
+		r.UpdateCheckErr = err.Error()
+	}
+	if up != nil {
+		r.UpdateFound = up.Version
+		if err := up.Install(ctx, func(int64, int64) {}); err != nil {
+			r.UpdateInstallErr = err.Error()
+		}
+	}
+}
+
+// capture asks the helper for its permissions, then records a second.
+func (r *probeResult) capture(sup helper.Supervisor) {
 	st := sup.Status()
-	r := probeResult{N: n, At: time.Now().UTC().Format(time.RFC3339Nano), PID: os.Getpid(), Version: running,
-		DiskVersion: disk, Stale: stale, HelperState: string(st.State), HelperPID: st.PID, HelperErr: st.Err}
+	r.HelperState, r.HelperPID, r.HelperErr = string(st.State), st.PID, st.Err
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	perms, err := sup.Call(ctx, "", proto.MethodPermissionsStatus, nil, nil)
 	cancel()
@@ -126,7 +156,7 @@ func probeOnce(sup helper.Supervisor, n int, running string, stale bool, disk st
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	params := proto.CaptureParams{SampleRate: 16000, FrameMS: 100, LevelHz: 20, MaxSeconds: 1}
-	res, err := sup.Call(ctx, "probe-"+strconv.Itoa(n), proto.MethodCaptureStart, params, func(m proto.Message) {
+	res, err := sup.Call(ctx, "probe-"+strconv.Itoa(r.N), proto.MethodCaptureStart, params, func(m proto.Message) {
 		switch m.Method {
 		case proto.MethodCaptureStarted:
 			r.Started = append(json.RawMessage(nil), m.Params...)
@@ -136,7 +166,7 @@ func probeOnce(sup helper.Supervisor, n int, running string, stale bool, disk st
 	})
 	if err == nil {
 		r.CaptureOK, r.Result = true, res
-		return r
+		return
 	}
 	var pe *proto.Error
 	if errors.As(err, &pe) {
@@ -144,7 +174,6 @@ func probeOnce(sup helper.Supervisor, n int, running string, stale bool, disk st
 	} else {
 		r.ErrMessage = err.Error()
 	}
-	return r
 }
 
 // writeJSON writes v to path in one rename, so a reader never sees half.

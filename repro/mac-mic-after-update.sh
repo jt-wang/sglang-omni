@@ -9,18 +9,19 @@
 # same swap keeping the old bundle on disk, and no update at all. Every request leaves its evidence
 # (the probe's answer, codesign of the running processes and of the bundle, the TCC log) in OUT.
 #
-#   repro/mac-mic-after-update.sh --out DIR
+#   repro/mac-mic-after-update.sh --out DIR [--assert]
 set -uo pipefail
 
 [[ "$(uname -s)" == Darwin ]] || { echo "run it on a macOS runner" >&2; exit 2; }
-[[ "${1:-}" == --out && -n "${2:-}" ]] || { echo "usage: $0 --out DIR" >&2; exit 2; }
-mkdir -p "$2"
+[[ "${1:-}" == --out && -n "${2:-}" && ( $# == 2 || ( $# == 3 && $3 == --assert ) ) ]] || { echo "usage: $0 --out DIR [--assert]" >&2; exit 2; }
+ASSERT=${3:-}
+mkdir -p "$2" || exit 1
 OUT="$(cd "$2" && pwd)"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VOXT="$ROOT/Voxt"
 ID=dev.hehehai.voxtnew
 TEAM=Q7TESTTEAM
-OLD_V=2.1.5-beta.1 NEW_V=2.1.5-beta.2
+OLD_V=2.1.6 NEW_V=2.1.7
 APP=/Applications/Voxt.app
 # The runner's own architecture: arm64, or x86_64 on an Intel runner (Go and MyGo call it amd64).
 ARCH="$(uname -m)"
@@ -29,13 +30,14 @@ GOARCH=arm64
 WORK="$(mktemp -d)"
 KC="$WORK/repro.keychain-db"
 PASS="repro-$$"
-PROBE_PID="" PROBE_DIR=""
+PROBE_PID="" PROBE_DIR="" SERVER_PID=""
 read -r -a SEARCH <<<"$(security list-keychains -d user | tr -d '"' | xargs)"
 
 note() { echo "== $*" | tee -a "$OUT/steps.txt"; }
 
 cleanup() {
   [[ -n "$PROBE_DIR" ]] && probe_quit
+  if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID"; wait "$SERVER_PID" 2>/dev/null; fi
   cp "$WORK/mygo.json" "$VOXT/mygo.json" 2>/dev/null
   cp "$WORK/Info.plist" "$VOXT/helper/Support/Info.plist" 2>/dev/null
   security list-keychains -d user -s "${SEARCH[@]}"
@@ -67,15 +69,22 @@ security set-key-partition-list -S apple-tool:,apple: -s -k "$PASS" "$KC" >/dev/
 security list-keychains -d user -s "$KC" "${SEARCH[@]}"
 IDENTITY="$(security find-identity -p codesigning "$KC" | sed -nE 's/^ *[0-9]+\) ([0-9A-F]{40}) .*/\1/p' | head -1)"
 [[ -n "$IDENTITY" ]] || { echo "no signing identity" >&2; exit 1; }
-REQ="designated => identifier \"$ID\" and certificate leaf[subject.OU] = \"$TEAM\""
+note "prepare the signed loopback feed"
+mkdir -p "$WORK/feed" "$WORK/keys" || exit 1
+(cd "$VOXT" && go build -o "$WORK/update-server" ./scripts/update-server && go tool mygo keygen -o "$WORK/keys" >/dev/null) || exit 1
+"$WORK/update-server" -dir "$WORK/feed" -cert "$WORK/feed-cert.pem" -url "$WORK/feed-url.txt" >"$OUT/feed-server.log" 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 50); do [[ -s "$WORK/feed-url.txt" ]] && break; sleep 0.1; done
+[[ -s "$WORK/feed-url.txt" ]] || { echo 'feed server did not start' >&2; exit 1; }
+SITE=$(cat "$WORK/feed-url.txt")
 
-# build VERSION: the helper, then the app with the probe, into $WORK/out-VERSION; prints the bundle.
-build() {
-  local v="$1" log="$OUT/build-$1.log" bin app
-  (
+# build VERSION: the helper, then the signed app and update archive.
+build() (
     set -e
+    local v="$1" bin
     cd "$VOXT"
-    jq --arg v "$v" '.version = $v' "$WORK/mygo.json" >mygo.json
+    jq --arg v "$v" --arg key "$(cat "$WORK/keys/mygo-update.pub")" --arg url "$SITE" \
+      '.version = $v | .updates = {publicKey: $key, url: $url, deltas: 0}' "$WORK/mygo.json" >mygo.json
     cp "$WORK/Info.plist" helper/Support/Info.plist
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $v" helper/Support/Info.plist
     # SwiftPM does not relink when only the embedded Info.plist changed: remove the binary first.
@@ -86,49 +95,37 @@ build() {
       { echo "the helper was not linked with version $v"; exit 1; }
     mkdir -p "resources/darwin-$GOARCH/helper"
     cp -f "$bin" "resources/darwin-$GOARCH/helper/voxtnew-helper"
-    GOFLAGS="${GOFLAGS:-} -tags=micprobe" go tool mygo build -platform "darwin/$GOARCH" -skip-dmg -o "$WORK/out-$v"
-  ) >"$log" 2>&1 || { tail -40 "$log" >&2; return 1; }
-  app="$(find "$WORK/out-$v" -maxdepth 3 -name Voxt.app -type d | head -1)"
-  [[ -n "$app" ]] || { echo "no Voxt.app in $WORK/out-$v" >&2; return 1; }
-  echo "$app"
-}
-
-# sign APP: inside out, hardened, every version with the same designated requirement.
-sign() {
-  local app="$1" f
-  while IFS= read -r f; do
-    [[ "$f" == "$app/Contents/MacOS/Voxt" ]] && continue
-    if file "$f" | grep -q 'Mach-O'; then
-      if [[ "$(basename "$f")" == voxtnew-helper ]]; then
-        codesign --force --timestamp=none --options runtime -s "$IDENTITY" \
-          --entitlements "$VOXT/helper/Support/helper.entitlements" "$f" || return 1
-      else
-        codesign --force --timestamp=none --options runtime -s "$IDENTITY" "$f" || return 1
-      fi
-    fi
-  done < <(find "$app/Contents" -type f ! -path "*/_CodeSignature/*")
-  codesign --force --timestamp=none --options runtime -s "$IDENTITY" \
-    --entitlements "$VOXT/helper/Support/app.entitlements" -r="$REQ" "$app" || return 1
-}
+    GOFLAGS="${GOFLAGS:-} -tags=micprobe" MYGO_UPDATER_PRIVATE_KEY="$(<"$WORK/keys/mygo-update.key")" \
+      go tool mygo build -platform "darwin/$GOARCH" -skip-dmg -sign "$IDENTITY" -o "$WORK/out-$v"
+)
 
 for v in "$OLD_V" "$NEW_V"; do
   note "build and sign $v"
-  app="$(build "$v")" || exit 1
-  sign "$app" || exit 1
+  build "$v" >"$OUT/build-$v.log" 2>&1
+  if [[ $? != 0 ]]; then tail -40 "$OUT/build-$v.log" >&2; exit 1; fi
+  dir="$WORK/out-$v/darwin-$GOARCH"
+  app="$dir/Voxt.app"
+  manifest="update-darwin-$GOARCH.json"
+  [[ -s "$dir/$manifest" ]] || { echo "missing update manifest: $dir/$manifest" >&2; exit 1; }
   {
     codesign -dvvv "$app" 2>&1
     codesign -d -r- "$app" 2>&1
     codesign --verify --deep --strict -vvv "$app" 2>&1
-    echo "verify exit $?"
+    rc=$?; echo "verify exit $rc"; [[ $rc == 0 ]] || exit 1
   } >"$OUT/codesign-$v.txt"
-  ditto "$app" "$WORK/Voxt-$v.app"
 done
-OLD="$WORK/Voxt-$OLD_V.app" NEW="$WORK/Voxt-$NEW_V.app"
+OLD="$WORK/out-$OLD_V/darwin-$GOARCH/Voxt.app" NEW="$dir/Voxt.app"
+find "$dir" -mindepth 1 -maxdepth 1 -type f -exec cp {} "$WORK/feed/" \; || exit 1
+jq . "$WORK/feed/$manifest" >"$OUT/feed-manifest.json" || exit 1
 {
   for v in "$OLD_V" "$NEW_V"; do
     echo "$v: $(grep -m1 '^CDHash=' "$OUT/codesign-$v.txt") $(grep -m1 '^designated' "$OUT/codesign-$v.txt")"
   done
-} | tee "$OUT/versions.txt"
+  old_req=$(grep -m1 '^designated' "$OUT/codesign-$OLD_V.txt")
+  new_req=$(grep -m1 '^designated' "$OUT/codesign-$NEW_V.txt")
+  if [[ -n "$old_req" && "$old_req" == "$new_req" ]]; then echo 'designated requirements equal: yes';
+  else echo 'designated requirements equal: no'; exit 1; fi
+} | tee "$OUT/versions.txt" || exit 1
 
 note "a virtual microphone (BlackHole)"
 {
@@ -153,7 +150,7 @@ install_old() {
 # launch: the installed app through LaunchServices, as a user starts it; sets PROBE_PID.
 launch() {
   PROBE_DIR="$(mktemp -d "$WORK/probe-XXXXXX")"
-  open -n "$APP" --args --mic-probe "$PROBE_DIR"
+  open -n --env "SSL_CERT_FILE=$WORK/feed-cert.pem" "$APP" --args --mic-probe "$PROBE_DIR"
   for _ in $(seq 600); do
     [[ -s "$PROBE_DIR/ready.json" ]] && break
     sleep 0.1
@@ -169,14 +166,19 @@ launch() {
 
 # request SCENARIO N LABEL REQ: the running probe answers its request REQ (one recording); the evidence goes to OUT/SCENARIO.
 request() {
-  local sc="$1" n="$2" label="$3" ev="$OUT/$1" req="$4" since res hpid
+  local sc="$1" n="$2" label="$3" ev="$OUT/$1" req="$4" kind="${5:-}" ticks=600 since res hpid
   since="$(date '+%Y-%m-%d %H:%M:%S')"
   mkdir -p "$ev"
   sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" \
     "SELECT service, client, auth_value, length(csreq) FROM access WHERE client = '$ID';" >"$ev/$n-tcc-row.txt" 2>&1
-  touch "$PROBE_DIR/req-$req"
+  if [[ "$kind" == update ]]; then
+    printf 'update\n' >"$PROBE_DIR/req.tmp" && mv "$PROBE_DIR/req.tmp" "$PROBE_DIR/req-$req" || exit 1
+    ticks=3000
+  else
+    touch "$PROBE_DIR/req-$req"
+  fi
   res="$PROBE_DIR/res-$req.json"
-  for _ in $(seq 600); do
+  for _ in $(seq "$ticks"); do
     [[ -s "$res" ]] && break
     sleep 0.1
   done
@@ -236,9 +238,8 @@ install_old
 note "A: update-while-running"
 if launch; then
   request update-while-running 1 "baseline" 1
-  swap_like_updater "$NEW"
-  sleep 2
-  request update-while-running 2 "after update" 2
+  request update-while-running 2 "after update (real updater)" 2 update
+  ls -la /Applications | grep -i voxt >"$OUT/update-while-running/2-applications.txt"
   sleep 65
   request update-while-running 3 "after update +65 s" 3
   probe_quit
@@ -247,6 +248,7 @@ if launch; then
   request update-while-running 4 "after restart" 1
   probe_quit
 fi
+sudo rm -rf /Applications/.Voxt.app.*
 
 note "B: update-keep-old-bundle"
 install_old
@@ -269,7 +271,7 @@ if launch; then
 fi
 
 note "summary"
-python3 -I - "$OUT" <<'EOF'
+python3 -I - "$OUT" "$NEW_V" "$ASSERT" <<'EOF'
 import json, pathlib, sys
 out = pathlib.Path(sys.argv[1])
 summary = {}
@@ -281,20 +283,34 @@ for sc in ("update-while-running", "update-keep-old-bundle", "no-update"):
         if isinstance(r.get("permissions"), dict):
             mic = r["permissions"].get("microphone")
         verify = (out / sc / f"{r['n']}-app-verify.txt").read_text().splitlines()
-        rows.append({k: r.get(k) for k in ("n", "label", "captureOK", "errCode", "errMessage", "stale", "frames", "version", "diskVersion")}
+        rows.append({k: r.get(k) for k in ("n", "label", "captureOK", "errCode", "errMessage", "stale", "frames", "version", "diskVersion",
+                                            "updateFound", "updateCheckErr", "updateInstallErr", "updaterEnabled")}
                     | {"microphone": mic, "appVerify": verify[-1] if verify else "", "appVerifyFirst": verify[0] if verify else ""})
     summary[sc] = rows
 (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-lines = ["| scenario | # | when | version (disk) | microphone | recorded | error | running app's signature |", "|---|---|---|---|---|---|---|---|"]
+lines = ["| scenario | # | when | version (disk) | update found | install error | microphone | recorded | error | running app's signature |", "|---|---|---|---|---|---|---|---|---|---|"]
 for sc, rows in summary.items():
     for r in rows:
-        lines.append(f"| {sc} | {r['n']} | {r['label']} | {r['version']} ({r['diskVersion']}) | {r['microphone']} | "
+        lines.append(f"| {sc} | {r['n']} | {r['label']} | {r['version']} ({r['diskVersion']}) | {r['updateFound'] or ''} | {r['updateInstallErr'] or ''} | {r['microphone']} | "
                      f"{'yes, %s frames' % r['frames'] if r['captureOK'] else 'no'} | {r['errCode'] or ''} {r['errMessage'] or ''} | "
                      f"{r['appVerifyFirst']} ({r['appVerify']}) |")
+new = sys.argv[2]
+checks = [("update-while-running", 1, "captureOK", True),
+          ("update-while-running", 2, "updateFound", new), ("update-while-running", 2, "updateInstallErr", ""),
+          ("update-while-running", 2, "diskVersion", new), ("update-while-running", 2, "captureOK", True),
+          ("update-while-running", 4, "captureOK", True), ("update-while-running", 4, "version", new),
+          ("no-update", 1, "captureOK", True), ("no-update", 2, "captureOK", True)]
+results = {(sc, r['n']): r for sc, rows in summary.items() for r in rows}
+failures = []
+for sc, n, key, expected in checks:
+    actual = results.get((sc, n), {}).get(key)
+    if actual != expected:
+        failures.append(f"- {sc} #{n}: expected `{key}` = `{expected!r}`, got `{actual!r}`")
+lines += ["", "### Verdict", "", *(failures or ["All regression checks passed."])]
 (out / "summary.md").write_text("\n".join(lines) + "\n")
 print("\n".join(lines))
+sys.exit(1 if failures and sys.argv[3] == "--assert" else 0)
 EOF
+rc=$?
 [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && cat "$OUT/summary.md" "$OUT/versions.txt" >>"$GITHUB_STEP_SUMMARY"
-
-# Verdict: the scenarios ran; what they show is in summary.md.
-exit 0
+exit "$rc"
