@@ -1,0 +1,49 @@
+name: Voxt microphone after an update
+
+# Does a running Voxt lose the microphone when an update replaces its bundle? Builds and signs two
+# versions, grants the old one the microphone on this disposable runner, swaps the bundle as the
+# updater does while it runs, and records before and after (repro/mac-mic-after-update.sh).
+# It runs only on this branch.
+on:
+  push:
+    branches: [voxt-mic-after-update]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voxt-mic-after-update-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repro:
+    name: update while running
+    if: github.ref == 'refs/heads/voxt-mic-after-update'
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Xcode
+        run: |
+          x=/Applications/Xcode_26.5.app/Contents/Developer
+          if [ -d "$x" ]; then echo "DEVELOPER_DIR=$x" >> "$GITHUB_ENV"; fi
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache-dependency-path: Voxt/go.sum
+
+      - name: Reproduce
+        run: repro/mac-mic-after-update.sh --out "$RUNNER_TEMP/evidence"
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mic-after-update-evidence
+          path: ${{ runner.temp }}/evidence
+          retention-days: 30

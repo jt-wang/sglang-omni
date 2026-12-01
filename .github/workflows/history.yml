@@ -1,0 +1,31 @@
+name: Public history
+on:
+  push:
+    branches: [voxt-mic-after-update]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: voxt-mic-after-update
+          persist-credentials: false
+      - name: Isolate the public branch history
+        run: |
+          git fetch --quiet --unshallow --no-tags origin voxt-mic-after-update || true
+          test "$(git rev-parse --is-shallow-repository)" = false
+          git tag -l | xargs -r git tag -d
+          git for-each-ref --format='%(refname)' refs/remotes | while read -r ref; do
+            if [[ "$ref" != refs/remotes/origin/voxt-mic-after-update ]]; then
+              git update-ref --no-deref -d "$ref"
+            fi
+          done
+          test "$(git for-each-ref --format='%(refname)' refs/heads)" = refs/heads/voxt-mic-after-update
+      - run: python3 -I .github/check-public-history.test.py
+      - run: python3 -I .github/check-public-history.py --author "$(git log -1 --format='%an <%ae>' HEAD)"
