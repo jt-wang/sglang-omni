@@ -344,7 +344,16 @@ func swapBundle(dir, target string) error {
 	if len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".app") {
 		return errors.New("the update holds no app bundle")
 	}
-	old := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid()))
+	prefix := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid())+"-")
+	var old string
+	for n := 1; ; n++ {
+		old = prefix + strconv.Itoa(n)
+		if _, err := os.Lstat(old); os.IsNotExist(err) {
+			break
+		} else if err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(target, old); err != nil {
 		return err
 	}
@@ -352,8 +361,8 @@ func swapBundle(dir, target string) error {
 		_ = os.Rename(old, target)
 		return err
 	}
-	// The running app keeps its open files.
-	_ = os.RemoveAll(old)
+	// Leave the running app's code on disk until it quits. Otherwise macOS
+	// cannot validate it and denies permissions such as microphone access.
 	return nil
 }
 
@@ -415,10 +424,15 @@ func relaunchNow() {
 	}
 }
 
-// cleanUpdateLeftovers removes what an update could not remove while the
-// previous version ran (Windows keeps running executables).
+// cleanUpdateLeftovers removes files left in place while the previous version ran.
 func cleanUpdateLeftovers() {
-	if runtime.GOOS == "darwin" || startExe == "" {
+	if startExe == "" {
+		return
+	}
+	if runtime.GOOS == "darwin" {
+		if target, err := installTarget(); err == nil {
+			cleanBundleLeftovers(target)
+		}
 		return
 	}
 	olds, _ := filepath.Glob(filepath.Join(filepath.Dir(startExe), ".*.old-*"))

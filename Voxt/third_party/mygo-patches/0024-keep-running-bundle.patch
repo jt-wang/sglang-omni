@@ -1,0 +1,229 @@
+diff --git a/updater.go b/updater.go
+index 48e2d94..d7b9dc5 100644
+--- a/updater.go
++++ b/updater.go
+@@ -344,7 +344,16 @@ func swapBundle(dir, target string) error {
+ 	if len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".app") {
+ 		return errors.New("the update holds no app bundle")
+ 	}
+-	old := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid()))
++	prefix := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old-"+strconv.Itoa(os.Getpid())+"-")
++	var old string
++	for n := 1; ; n++ {
++		old = prefix + strconv.Itoa(n)
++		if _, err := os.Lstat(old); os.IsNotExist(err) {
++			break
++		} else if err != nil {
++			return err
++		}
++	}
+ 	if err := os.Rename(target, old); err != nil {
+ 		return err
+ 	}
+@@ -352,8 +361,8 @@ func swapBundle(dir, target string) error {
+ 		_ = os.Rename(old, target)
+ 		return err
+ 	}
+-	// The running app keeps its open files.
+-	_ = os.RemoveAll(old)
++	// Leave the running app's code on disk until it quits. Otherwise macOS
++	// cannot validate it and denies permissions such as microphone access.
+ 	return nil
+ }
+ 
+@@ -415,10 +424,15 @@ func relaunchNow() {
+ 	}
+ }
+ 
+-// cleanUpdateLeftovers removes what an update could not remove while the
+-// previous version ran (Windows keeps running executables).
++// cleanUpdateLeftovers removes files left in place while the previous version ran.
+ func cleanUpdateLeftovers() {
+-	if runtime.GOOS == "darwin" || startExe == "" {
++	if startExe == "" {
++		return
++	}
++	if runtime.GOOS == "darwin" {
++		if target, err := installTarget(); err == nil {
++			cleanBundleLeftovers(target)
++		}
+ 		return
+ 	}
+ 	olds, _ := filepath.Glob(filepath.Join(filepath.Dir(startExe), ".*.old-*"))
+diff --git a/updater_bundle_other.go b/updater_bundle_other.go
+new file mode 100644
+index 0000000..a292fa2
+--- /dev/null
++++ b/updater_bundle_other.go
+@@ -0,0 +1,6 @@
++//go:build !unix && !js
++
++package mygo
++
++// Only the macOS startup path calls this.
++func cleanBundleLeftovers(string) {}
+diff --git a/updater_bundle_unix.go b/updater_bundle_unix.go
+new file mode 100644
+index 0000000..c076dd1
+--- /dev/null
++++ b/updater_bundle_unix.go
+@@ -0,0 +1,42 @@
++//go:build unix
++
++package mygo
++
++import (
++	"log"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"syscall"
++)
++
++func cleanBundleLeftovers(target string) {
++	dir := filepath.Dir(target)
++	entries, err := os.ReadDir(dir)
++	if err != nil {
++		log.Printf("mygo: looking for old app bundles: %v", err)
++		return
++	}
++	prefix := "." + filepath.Base(target) + ".old-"
++	for _, entry := range entries {
++		suffix, ok := strings.CutPrefix(entry.Name(), prefix)
++		if !ok {
++			continue
++		}
++		pidText, counter, numbered := strings.Cut(suffix, "-")
++		if numbered {
++			n, err := strconv.ParseUint(counter, 10, 64)
++			if err != nil || n == 0 {
++				continue
++			}
++		}
++		pid, err := strconv.ParseUint(pidText, 10, 31)
++		if err != nil || pid == 0 || int(pid) == os.Getpid() || syscall.Kill(int(pid), 0) != syscall.ESRCH {
++			continue
++		}
++		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
++			log.Printf("mygo: removing old app bundle: %v", err)
++		}
++	}
++}
+diff --git a/updater_bundle_unix_test.go b/updater_bundle_unix_test.go
+new file mode 100644
+index 0000000..32dbe88
+--- /dev/null
++++ b/updater_bundle_unix_test.go
+@@ -0,0 +1,46 @@
++//go:build unix
++
++package mygo
++
++import (
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strconv"
++	"testing"
++)
++
++func TestCleanBundleLeftoversKeepsRunningBundle(t *testing.T) {
++	child := exec.Command("true")
++	if err := child.Run(); err != nil {
++		t.Fatal(err)
++	}
++	dead := strconv.Itoa(child.Process.Pid)
++	parent := t.TempDir()
++	target := filepath.Join(parent, "[X].app")
++	prefix := ".[X].app.old-"
++	remove := []string{prefix + dead, prefix + dead + "-1"}
++	keep := []string{
++		prefix + strconv.Itoa(os.Getpid()) + "-1", prefix + strconv.Itoa(os.Getppid()) + "-1",
++		prefix + dead + "-x", prefix + dead + "-0", prefix + dead + "-1-2",
++		prefix + dead + "-+1", prefix + "not-a-pid", ".Other.app.old-" + dead,
++	}
++	for _, name := range append(remove, keep...) {
++		if err := os.Mkdir(filepath.Join(parent, name), 0o755); err != nil {
++			t.Fatal(err)
++		}
++	}
++
++	cleanBundleLeftovers(target)
++
++	for _, name := range remove {
++		if _, err := os.Stat(filepath.Join(parent, name)); !os.IsNotExist(err) {
++			t.Errorf("%s should be gone; stat error: %v", name, err)
++		}
++	}
++	for _, name := range keep {
++		if _, err := os.Stat(filepath.Join(parent, name)); err != nil {
++			t.Errorf("%s should remain: %v", name, err)
++		}
++	}
++}
+diff --git a/updater_test.go b/updater_test.go
+index 92a8f36..4ad9a88 100644
+--- a/updater_test.go
++++ b/updater_test.go
+@@ -17,6 +17,7 @@ import (
+ 	"os"
+ 	"path/filepath"
+ 	"runtime"
++	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+@@ -132,6 +133,34 @@ var oldCode, newCode = func() ([]byte, []byte) {
+ 	return old, new
+ }()
+ 
++func TestSwapBundleKeepsRunningBundle(t *testing.T) {
++	parent, staging := t.TempDir(), t.TempDir()
++	target := filepath.Join(parent, "X.app")
++	writeBundle := func(dir, contents string) {
++		t.Helper()
++		if err := os.Mkdir(dir, 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(filepath.Join(dir, "main"), []byte(contents), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	writeBundle(target, "v1")
++	for _, version := range []string{"v2", "v3"} {
++		writeBundle(filepath.Join(staging, "New.app"), version)
++		if err := swapBundle(staging, target); err != nil {
++			t.Fatalf("swap to %s: %v", version, err)
++		}
++	}
++	old := filepath.Join(parent, ".X.app.old-"+strconv.Itoa(os.Getpid()))
++	for dir, want := range map[string]string{old + "-1": "v1", old + "-2": "v2", target: "v3"} {
++		got, err := os.ReadFile(filepath.Join(dir, "main"))
++		if string(got) != want || err != nil {
++			t.Errorf("%s/main = %q, %v; want %q", filepath.Base(dir), got, err, want)
++		}
++	}
++}
++
+ func TestUpdater(t *testing.T) {
+ 	ctx := context.Background()
+ 	srv, key, m, _ := updateServer(t, "1.2.0", "v2", "")
+@@ -164,7 +193,7 @@ func TestUpdater(t *testing.T) {
+ 	if progress != [2]int64{m.Size, m.Size} {
+ 		t.Errorf("progress = %v, want %d", progress, m.Size)
+ 	}
+-	if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*")); runtime.GOOS == "darwin" && len(leftovers) > 0 {
++	if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".My App.app.update-*")); runtime.GOOS == "darwin" && len(leftovers) > 0 {
+ 		t.Errorf("left behind: %q", leftovers)
+ 	}
+ 
+@@ -216,7 +245,7 @@ func TestUpdaterDelta(t *testing.T) {
+ 		if b, _ := os.ReadFile(filepath.Join(target, "code")); !bytes.Equal(b, newCode) {
+ 			t.Error("after the update code is not the new one")
+ 		}
+-		if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".*")); runtime.GOOS == "darwin" && len(leftovers) > 0 {
++		if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".My App.app.update-*")); runtime.GOOS == "darwin" && len(leftovers) > 0 {
+ 			t.Errorf("left behind: %q", leftovers)
+ 		}
+ 		return progress

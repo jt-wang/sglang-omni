@@ -9,8 +9,10 @@ package main
 // Release builds only: `updates` is put in mygo.json by the release
 // workflow (docs/release.md), so other builds cannot update themselves.
 //
-// The updater replaces Voxt.app while the old version runs. Until it
-// restarts, the helper on disk is the new version's: the supervisor does
+// The updater replaces Voxt.app while the old version runs. The old bundle
+// stays on disk as `.Voxt.app.old-<pid>-<n>` until the next launch after it quits,
+// so the running version keeps its permissions. Until it restarts, the
+// helper at Voxt.app is the new version's: the supervisor does
 // not start it (helper.FailUpdated), and appUpdated marks the running
 // copy as updated so the sidebar footer control, the tray menu,
 // Settings → About and Home offer to restart (checkBundle,
