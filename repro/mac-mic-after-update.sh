@@ -298,6 +298,7 @@ new = sys.argv[2]
 checks = [("update-while-running", 1, "captureOK", True),
           ("update-while-running", 2, "updateFound", new), ("update-while-running", 2, "updateInstallErr", ""),
           ("update-while-running", 2, "diskVersion", new), ("update-while-running", 2, "captureOK", True),
+          ("update-while-running", 3, "captureOK", True),
           ("update-while-running", 4, "captureOK", True), ("update-while-running", 4, "version", new),
           ("no-update", 1, "captureOK", True), ("no-update", 2, "captureOK", True)]
 results = {(sc, r['n']): r for sc, rows in summary.items() for r in rows}
