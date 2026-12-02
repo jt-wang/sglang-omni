@@ -50,16 +50,15 @@ cp "$VOXT/helper/Support/Info.plist" "$WORK/Info.plist"
 
 note "environment"
 {
-  sw_vers; uname -a; echo "build: darwin/$GOARCH"; csrutil status; xcodebuild -version; go version
+  sw_vers; uname -a; echo "build: darwin/$GOARCH"; csrutil status; xcodebuild -version; go version; openssl version; /usr/bin/openssl version
 } >"$OUT/env.txt" 2>&1
 
 note "a self-signed code signing identity, team $TEAM"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Voxt Repro Code Signing/OU=$TEAM" \
   -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning" \
   -addext "basicConstraints=critical,CA:false" -keyout "$WORK/key.pem" -out "$WORK/cert.pem" 2>/dev/null || exit 1
-legacy=()
-openssl version | grep -q '^OpenSSL 3' && legacy=(-legacy)
-openssl pkcs12 -export ${legacy[@]+"${legacy[@]}"} -inkey "$WORK/key.pem" -in "$WORK/cert.pem" \
+# Apple's LibreSSL with SHA1/3DES: a PKCS#12 format security import reads, whatever openssl the image puts on PATH.
+/usr/bin/openssl pkcs12 -export -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 -inkey "$WORK/key.pem" -in "$WORK/cert.pem" \
   -out "$WORK/id.p12" -passout "pass:$PASS" || exit 1
 security create-keychain -p "$PASS" "$KC"
 security set-keychain-settings -lut 7200 "$KC"
