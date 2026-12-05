@@ -34,7 +34,7 @@ env:
   # Then the same heads with only our new UI tests on top: ci/wang-215-uitests and ci/wang-216-uitests.
   AUDITED_SHAS: >-
     d3aaee8f2bfdd7b762d1ce8f89fb3609ca749688 e3616dd04a7ee2cde6e57e310fcc13c02fb6dcb1
-    2bbace3f267bb605077ea19eea1da7c6c40348a6 245f1b83d3c2fdb220f23828ef65c0eb2d70a213
+    49b95f6b1240d2dc6073c0d78e736cad991088e8 245f1b83d3c2fdb220f23828ef65c0eb2d70a213
 
 jobs:
   gate:
