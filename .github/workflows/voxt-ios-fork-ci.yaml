@@ -31,7 +31,10 @@ concurrency: { group: 'voxt-ios-fork-ci-${{ github.ref }}', cancel-in-progress: 
 
 env:
   # Full commit SHAs reviewed in WANG-238; a new head is added only after its review. Nothing else can run.
-  AUDITED_SHAS: d3aaee8f2bfdd7b762d1ce8f89fb3609ca749688 e3616dd04a7ee2cde6e57e310fcc13c02fb6dcb1
+  # Then the same heads with only our new UI tests on top: ci/wang-215-uitests and ci/wang-216-uitests.
+  AUDITED_SHAS: >-
+    d3aaee8f2bfdd7b762d1ce8f89fb3609ca749688 e3616dd04a7ee2cde6e57e310fcc13c02fb6dcb1
+    dc3ccb81e607e0a87a7b772667448dbdbbfc6fa5 245f1b83d3c2fdb220f23828ef65c0eb2d70a213
 
 jobs:
   gate:
@@ -378,10 +381,14 @@ jobs:
           set -euo pipefail
           cd Voxt && CGO_ENABLED=1 go test -count=1 ./ios/...
 
-      - name: VoxtKit Swift tests
+      # test-kit.sh's two commands with Xcode installed. The script itself stops at its line 23 under
+      # macOS's bash 3.2 ("flags[@]: unbound variable": an empty array under set -u), an upstream bug.
+      - name: VoxtKit Swift tests (test-kit.sh's steps)
         run: |
           set -euo pipefail
-          Voxt/ios/scripts/test-kit.sh 2>&1 | tee "$RUNNER_TEMP/voxtkit-test.log"
+          Voxt/ios/scripts/build-core.sh macos
+          cd Voxt/ios/VoxtKit
+          swift test --build-system native 2>&1 | tee "$RUNNER_TEMP/voxtkit-test.log"
 
   ios-app:
     needs: gate
@@ -435,6 +442,8 @@ jobs:
       - name: Create and boot an iPhone 17 simulator
         run: |
           set -euo pipefail
+          # The keyboard UI tests need the on-screen keyboard, not the Mac's.
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
           runtime=$(xcrun simctl list runtimes -j | jq -er '
             [.runtimes[] | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))]
             | max_by(.version | split(".") | map(tonumber)) | .identifier
