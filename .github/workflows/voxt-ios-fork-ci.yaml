@@ -75,6 +75,9 @@ jobs:
           printf 'Workflow commit: %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           git init -q "$RUNNER_TEMP/verify"
           cd "$RUNNER_TEMP/verify"
+          # Background auto-gc after one shallow fetch rewrites .git/shallow under the next one.
+          git config gc.auto 0
+          git config maintenance.auto false
           upstream=96e99a8cce041ad5c841e244d4c1df68dab1fbda
           git fetch -q --no-tags --depth=1 https://github.com/sgl-project/sglang-omni.git "$upstream"
           for sha in $SELECTED_SHAS; do
