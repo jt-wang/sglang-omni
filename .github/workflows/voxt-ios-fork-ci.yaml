@@ -1,0 +1,559 @@
+# Fork-only CI for jt-wang/sglang-omni; not part of any upstream PR.
+# Runs Voxt's Linux CI and the Mac helper tests against each selected ref.
+# Runs the Go iOS core and VoxtKit Swift tests on macOS.
+# Builds the iOS app and its keyboard, then runs all UI tests in en and zh-Hans.
+# The native-runtime job is left out because the PRs touch only Voxt/ios.
+# No secrets are used; the workflow token has read-only contents access.
+# Runs only on clean GitHub-hosted VMs and a freshly created simulator; checkout credentials are not persisted; no shared caches.
+# GitHub-owned actions (actions/checkout v4, actions/setup-go v5, actions/upload-artifact v4) are pinned to the commits their release tags pointed to on 2026-12-05; this is a trust decision recorded in WANG-238, not a source review.
+# Expected network destinations (documentation, not an egress control):
+# - proxy.golang.org / sum.golang.org: Go modules and toolchain, checked by go.sum and the checksum DB.
+# - github.com: checkout, the XcodeGen release zip and MyGo SQLite library (both SHA-256 checked), and the pinned upstream commit for the vendored-tree comparison.
+# - archive.ubuntu.com: two font .debs, both SHA-256 checked.
+# - results.actions.githubusercontent.com / GitHub artifact service: the uploaded results.
+# - 127.0.0.1:18080: fake server.
+name: Voxt iOS (fork CI)
+
+on:
+  push:
+    branches: [ci/voxt-ios]
+  workflow_dispatch:
+    inputs:
+      refs:
+        description: Select a whitespace-separated subset of AUDITED_SHAS (leave blank for all)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency: { group: 'voxt-ios-fork-ci-${{ github.ref }}', cancel-in-progress: false }
+
+env:
+  # Full commit SHAs reviewed in WANG-238; a new head is added only after its review. Nothing else can run.
+  AUDITED_SHAS: d3aaee8f2bfdd7b762d1ce8f89fb3609ca749688 e3616dd04a7ee2cde6e57e310fcc13c02fb6dcb1
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      shas: ${{ steps.resolve.outputs.shas }}
+    steps:
+      - name: Select audited commits
+        id: resolve
+        env:
+          REQUESTED_REFS: ${{ inputs.refs }}
+        run: |
+          set -euo pipefail
+          read -ra audited <<< "$AUDITED_SHAS"
+          requested=$(printf '%s' "$REQUESTED_REFS" | tr -s '[:space:]' ' ')
+          read -ra selected <<< "$requested"
+          if [[ -z "${requested// /}" ]]; then
+            selected=("${audited[@]}")
+          else
+            for sha in "${selected[@]}"; do
+              if [[ "$sha" =~ ^[[:xdigit:]]{40}$ ]]; then
+                for allowed in "${audited[@]}"; do
+                  [[ "$sha" != "$allowed" ]] || continue 2
+                done
+              fi
+              printf '::error::Rejected ref: %s\n' "${sha//%/%25}"
+              exit 1
+            done
+          fi
+          shas=$(jq -cn --args '$ARGS.positional' "${selected[@]}")
+          printf 'shas=%s\n' "$shas" >> "$GITHUB_OUTPUT"
+
+      # vendor-mygo.sh --check downloads MyGo v0.5.5 and runs its upstream tests, which are outside this fork's audit.
+      # Upstream main already runs that check on this exact tree, so only prove the tree is unchanged here.
+      - name: Verify audited commits and vendored tree
+        env:
+          SELECTED_SHAS: ${{ join(fromJson(steps.resolve.outputs.shas), ' ') }}
+        run: |
+          set -euo pipefail
+          printf 'Workflow commit: %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          git init -q "$RUNNER_TEMP/verify"
+          cd "$RUNNER_TEMP/verify"
+          upstream=96e99a8cce041ad5c841e244d4c1df68dab1fbda
+          git fetch -q --no-tags --depth=1 https://github.com/sgl-project/sglang-omni.git "$upstream"
+          for sha in $SELECTED_SHAS; do
+            git fetch -q --no-tags --depth=1 https://github.com/jt-wang/sglang-omni.git "$sha"
+            test "$(git rev-parse "$sha^{commit}")" = "$sha"
+            git diff --stat --exit-code "$upstream" "$sha" -- Voxt/third_party Voxt/go.mod Voxt/go.sum
+            printf '\n%s: vendored tree and Go module files unchanged.\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  voxt-ci-go:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: Voxt
+    # The app package runs in numbered shards; rest runs the other packages and checks.
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJson(needs.gate.outputs.shas) }}
+        shard: [rest, 0, 1, 2, 3]
+    env:
+      # Pango needs the Ubuntu 24.04 CJK fonts for the overlay's Chinese ink checks.
+      FONT_DEBS: |
+        f/fonts-noto-cjk/fonts-noto-cjk_20230817+repack1-3_all.deb 7d64b985f6fe128c99eae5610d5c047338e572bdcfb2bb09736be01b824a7f6c
+        f/fonts-android/fonts-droid-fallback_6.0.1r16-1.1build1_all.deb 353e093dd32677e48edbdc9c94c4e92db0e80763fc326ddec1ba8281d8553a5e
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record tested commit
+        env:
+          TESTED_REF: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          printf '%s\n' "$sha"
+          printf '%s → %s\n' "$TESTED_REF" "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache: false
+
+      # Fetch and verify the SQLite plugin library before a test can download it on first use.
+      - name: SQLite library for the MyGo plugin
+        id: sqlite
+        run: |
+          set -euo pipefail
+          dir="$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)/plugins/sqlite"
+          read -r url sum < <(jq -r '.libraries[0].files["linux-amd64"] | "\(.url) \(.sha256)"' "$dir/mygo-plugin.json")
+          echo "sha=$sum" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch and verify the SQLite library
+        env:
+          SQLITE_URL: ${{ steps.sqlite.outputs.url }}
+          SQLITE_SHA256: ${{ steps.sqlite.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sqlite"
+          lib="$RUNNER_TEMP/sqlite/libmygo-sqlite3.so"
+          curl -fsSL --retry 3 -o "$lib" "$SQLITE_URL"
+          echo "$SQLITE_SHA256  $lib" | sha256sum -c -
+          echo "MYGO_SQLITE_LIBRARY=$lib" >> "$GITHUB_ENV"
+
+      # Extract instead of installing so no package maintainer hook runs as root.
+      - name: CJK fonts
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fonts/debs" "$RUNNER_TEMP/fonts/root" "$RUNNER_TEMP/fonts/cache"
+          while read -r path sum; do
+            if [ -z "$path" ]; then
+              continue
+            else
+              :
+            fi
+            deb="$RUNNER_TEMP/fonts/debs/$(basename "$path")"
+            curl -fsSL --retry 3 -o "$deb" "http://archive.ubuntu.com/ubuntu/pool/main/$path"
+            echo "$sum  $deb" | sha256sum -c -
+            dpkg-deb -x "$deb" "$RUNNER_TEMP/fonts/root"
+          done <<< "$FONT_DEBS"
+          shopt -s nullglob
+          {
+            printf '%s\n' '<?xml version="1.0"?>' '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">' '<fontconfig>'
+            printf '%s\n' '  <include ignore_missing="no">/etc/fonts/fonts.conf</include>'
+            printf '  <dir>%s</dir>\n' "$RUNNER_TEMP/fonts/root/usr/share/fonts"
+            printf '  <cachedir>%s</cachedir>\n' "$RUNNER_TEMP/fonts/cache"
+            for font_config in "$RUNNER_TEMP/fonts/root/etc/fonts/conf.avail/"*.conf; do
+              printf '  <include ignore_missing="yes">%s</include>\n' "$font_config"
+            done
+            printf '%s\n' '</fontconfig>'
+          } > "$RUNNER_TEMP/fonts/fonts.conf"
+          export FONTCONFIG_FILE="$RUNNER_TEMP/fonts/fonts.conf"
+          echo "FONTCONFIG_FILE=$FONTCONFIG_FILE" >> "$GITHUB_ENV"
+          fc-cache -f
+          chinese_families=$(fc-list :lang=zh family | sort)
+          if [[ -z "$chinese_families" ]]; then
+            echo '::error::Fontconfig found no Chinese font families'
+            exit 1
+          else
+            printf '%s\n' "$chinese_families"
+          fi
+
+      - name: Fast checks
+        if: matrix.shard == 'rest'
+        run: scripts/check.sh
+
+      # Bypass cached test results; coverage is reported without a threshold.
+      - name: Go tests
+        if: matrix.shard == 'rest'
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go test -timeout=15m -count=1 -cover $(go list ./... | grep -vx "$(go list .)") | tee "$RUNNER_TEMP/go-test.txt"
+          {
+            echo "### Coverage by package"
+            echo '```'
+            grep -E '^ok .*coverage: ' "$RUNNER_TEMP/go-test.txt" | awk '{print $(NF-2), $2}' | sort -n
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Go tests of the app's package, one shard
+        if: matrix.shard != 'rest'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          run="$(CGO_ENABLED=0 go test -list . . | scripts/test-shard.sh "$SHARD" 4)"
+          CGO_ENABLED=0 go test -timeout=15m -count=1 -run "$run" .
+
+      - name: Library export and import end to end
+        if: matrix.shard == 'rest'
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/voxt/Voxt" .
+          scripts/library-e2e.sh "$RUNNER_TEMP/voxt/Voxt"
+
+      # Chrome is present on the runner, so a skip means the preview went unchecked.
+      - name: The transcript preview in a browser
+        if: matrix.shard == 'rest'
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go test -count=1 -v -run '^TestPageSanitizesTranscriptInBrowser$' ./internal/transcriptpreview | tee "$RUNNER_TEMP/browser.txt"
+          grep -q -- '--- PASS: TestPageSanitizesTranscriptInBrowser' "$RUNNER_TEMP/browser.txt"
+
+      - name: Vet the update-check build
+        if: matrix.shard == 'rest'
+        run: go vet -tags updatecheck .
+
+      - name: Build and vet the fixture demo
+        if: matrix.shard == 'rest'
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go build -tags meetingdemo -o /dev/null .
+          CGO_ENABLED=0 go vet -tags meetingdemo .
+          GOFLAGS=-tags=meetingdemo go tool mygo vet .
+
+  mac-ci-helper:
+    name: Voxt helper tests
+    needs: gate
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJson(needs.gate.outputs.shas) }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      VOXTNEW_MAC_E2E: "1"
+      VOXTNEW_HELPER: /tmp/voxtnew-mac-ci-helper/voxtnew-helper
+      VOXTNEW_MIN_FREE: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record tested commit
+        env:
+          TESTED_REF: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          printf '%s\n' "$sha"
+          printf '%s → %s\n' "$TESTED_REF" "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      # -warnings-as-errors leaves Swift 6 concurrency warnings as warnings, so the log is searched instead.
+      - name: Helper builds without warnings
+        run: |
+          set -euo pipefail
+          swift build --package-path Voxt/helper 2>&1 | tee helper-build.log
+          if grep -q 'warning:' helper-build.log; then
+            echo "::error::the helper build has compiler warnings"
+            exit 1
+          fi
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache: false
+
+      - name: Sign the helper for the end-to-end tests
+        run: |
+          set -euo pipefail
+          bin="$(swift build --package-path Voxt/helper --show-bin-path)/voxtnew-helper"
+          mkdir -p /tmp/voxtnew-mac-ci-helper
+          cp "$bin" /tmp/voxtnew-mac-ci-helper/voxtnew-helper
+          codesign --force --sign - --entitlements Voxt/helper/Support/helper.entitlements --options runtime /tmp/voxtnew-mac-ci-helper/voxtnew-helper
+
+      - name: Helper tests
+        run: swift test --package-path Voxt/helper
+
+      - name: SQLite library for the MyGo plugin
+        id: sqlite
+        working-directory: Voxt
+        run: |
+          set -euo pipefail
+          dir="$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)/plugins/sqlite"
+          read -r url sum < <(jq -r '.libraries[0].files["darwin-arm64"] | "\(.url) \(.sha256)"' "$dir/mygo-plugin.json")
+          echo "sha=$sum" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch and verify the SQLite library
+        env:
+          SQLITE_URL: ${{ steps.sqlite.outputs.url }}
+          SQLITE_SHA256: ${{ steps.sqlite.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sqlite"
+          lib="$RUNNER_TEMP/sqlite/libmygo-sqlite3.dylib"
+          curl -fsSL --retry 3 -o "$lib" "$SQLITE_URL"
+          echo "$SQLITE_SHA256  $lib" | shasum -a 256 -c -
+          echo "MYGO_SQLITE_LIBRARY=$lib" >> "$GITHUB_ENV"
+
+      # The headless end-to-end tests must run, not skip.
+      - name: The helper, read-only and the file input
+        working-directory: Voxt
+        run: |
+          set -euo pipefail
+          go test -count=1 -run 'TestMacHelperReadOnly|TestMacHelperIcons|TestMacHelperCaptureFile' -v . | tee "$RUNNER_TEMP/mac-e2e-helper.txt"
+          ! grep -- '--- SKIP' "$RUNNER_TEMP/mac-e2e-helper.txt"
+
+      - name: Text fit (Core Text)
+        working-directory: Voxt
+        env:
+          VOXTNEW_TEXTFIT_PROBE: "1"
+          VOXTNEW_TEXTFIT_AUDIT: strict
+        run: |
+          set -euo pipefail
+          go test -count=1 -run 'TestTextFitsItsOwnWidth|TestTranslationsFit' -v . | tee "$RUNNER_TEMP/mac-e2e-textfit.txt"
+          ! grep -- '--- SKIP' "$RUNNER_TEMP/mac-e2e-textfit.txt"
+
+      - name: A session over the fake local models
+        working-directory: Voxt
+        run: |
+          set -euo pipefail
+          go test -count=1 -run 'TestMacE2ESessionLocal' -v . | tee "$RUNNER_TEMP/mac-e2e-session.txt"
+          ! grep -- '--- SKIP' "$RUNNER_TEMP/mac-e2e-session.txt"
+
+  ios-kit:
+    needs: gate
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJson(needs.gate.outputs.shas) }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record tested commit
+        env:
+          TESTED_REF: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          printf '%s\n' "$sha"
+          printf '%s → %s\n' "$TESTED_REF" "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache: false
+
+      - name: Go tests of the iOS core (voxtcore)
+        run: |
+          set -euo pipefail
+          cd Voxt && CGO_ENABLED=1 go test -count=1 ./ios/...
+
+      - name: VoxtKit Swift tests
+        run: |
+          set -euo pipefail
+          Voxt/ios/scripts/test-kit.sh 2>&1 | tee "$RUNNER_TEMP/voxtkit-test.log"
+
+  ios-app:
+    needs: gate
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJson(needs.gate.outputs.shas) }}
+        lang: [en, zh-Hans]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      UI_LANGUAGE: ${{ matrix.lang }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record tested commit
+        env:
+          TESTED_REF: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          printf '%s\n' "$sha"
+          printf '%s → %s\n' "$TESTED_REF" "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache: false
+
+      - name: Install XcodeGen 2.49.0
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/xcodegen.zip"
+          curl -fsSL --retry 3 -o "$archive" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          printf '%s  %s\n' ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53 "$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/xcodegen"
+          xcodegen=$(find "$RUNNER_TEMP/xcodegen" -type f -name xcodegen -print -quit)
+          test -x "$xcodegen"
+          dirname "$xcodegen" >> "$GITHUB_PATH"
+          "$xcodegen" --version
+
+      - name: Generate the Xcode project
+        working-directory: Voxt/ios/App
+        run: xcodegen generate
+
+      - name: Create and boot an iPhone 17 simulator
+        run: |
+          set -euo pipefail
+          runtime=$(xcrun simctl list runtimes -j | jq -er '
+            [.runtimes[] | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))]
+            | max_by(.version | split(".") | map(tonumber)) | .identifier
+          ')
+          udid=$(xcrun simctl create "voxt-ci-$UI_LANGUAGE" "iPhone 17" "$runtime")
+          printf 'UDID=%s\n' "$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+
+      - name: Build the app, keyboard, and UI tests
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          xcodebuild build-for-testing -project Voxt/ios/App/Voxt.xcodeproj -scheme Voxt \
+            -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= 2>&1 \
+            | tee "$RUNNER_TEMP/logs/build.log" \
+            | if command -v xcbeautify >/dev/null; then xcbeautify; else cat; fi
+          keyboard=$(find "$RUNNER_TEMP/dd/Build/Products" -type d \
+            -path '*/Voxt.app/PlugIns/VoxtKeyboardExtension.appex' -print -quit)
+          if [[ -z "$keyboard" ]]; then
+            echo '::error::VoxtKeyboardExtension.appex is missing from Voxt.app/PlugIns'
+            exit 1
+          else
+            printf 'Embedded keyboard: %s\n' "$keyboard"
+          fi
+
+      - name: Start the fake server
+        run: |
+          set -euo pipefail
+          python3 Voxt/ios/App/UITests/fake_server.py 18080 > "$RUNNER_TEMP/fake_server.raw.log" 2>&1 &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/fake_server.pid"
+          for ((attempt = 0; attempt < 20; attempt++)); do
+            if curl -fsS --max-time 1 http://127.0.0.1:18080/v1/models > /dev/null; then
+              exit 0
+            else
+              sleep 1
+            fi
+          done
+          echo '::error::The fake server did not become ready'
+          exit 1
+
+      - name: Grant microphone access where possible
+        # The test also taps the system prompt.
+        run: xcrun simctl privacy "$UDID" grant microphone dev.hehehai.voxtnew.ios || true
+
+      - name: Run all UI tests
+        env:
+          TEST_RUNNER_VOXT_UI_LANGUAGE: ${{ matrix.lang }}
+          TEST_RUNNER_VOXT_FAKE_SERVER: http://127.0.0.1:18080/v1
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          # The tests share app settings established by the earlier tests.
+          xcodebuild test-without-building -project Voxt/ios/App/Voxt.xcodeproj -scheme Voxt \
+            -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
+            -resultBundlePath "$RUNNER_TEMP/results/$UI_LANGUAGE.xcresult" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= 2>&1 \
+            | tee "$RUNNER_TEMP/logs/test.log" \
+            | if command -v xcbeautify >/dev/null; then xcbeautify; else cat; fi
+
+      - name: Keep only methods and paths from the fake server log
+        if: always()
+        run: |
+          set -euo pipefail
+          raw_log="$RUNNER_TEMP/fake_server.raw.log"
+          if [[ -f "$raw_log" ]]; then
+            trap 'rm -f "$raw_log"' EXIT
+            sed -nE 's/^(GET|POST) ([^ ]+).*/\1 \2/p' "$raw_log" > "$RUNNER_TEMP/logs/fake_server.redacted.log"
+          else
+            :
+          fi
+
+      - name: Summarize UI test results
+        if: always()
+        run: |
+          set -euo pipefail
+          result_bundle="$RUNNER_TEMP/results/$UI_LANGUAGE.xcresult"
+          server_log="$RUNNER_TEMP/logs/fake_server.redacted.log"
+          {
+            printf '\n### UI test results (%s)\n\n' "$UI_LANGUAGE"
+            if [[ ! -d "$result_bundle" ]]; then
+              echo 'No result bundle was produced. See the job log.'
+            elif test_results=$(xcrun xcresulttool get test-results tests --path "$result_bundle"); then
+              printf '```json\n%s\n```\n' "$test_results"
+            else
+              echo 'Could not read the test results. See the uploaded result bundle.'
+            fi
+            if [[ -f "$server_log" ]]; then
+              printf '\n### Fake server requests (method and path only)\n\n```text\n'
+              tail -n 200 "$server_log"
+              printf '```\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Shut down the simulator and fake server
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -n "${UDID:-}" ]]; then
+            xcrun simctl shutdown "$UDID" || true
+          fi
+          if [[ -f "$RUNNER_TEMP/fake_server.pid" ]]; then
+            kill "$(cat "$RUNNER_TEMP/fake_server.pid")" || true
+          fi
+
+      - name: Name the results artifact
+        if: always()
+        id: artifact
+        env:
+          TESTED_REF: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          printf 'name=ios-app-%s-%s\n' "${TESTED_REF//\//-}" "$UI_LANGUAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload UI test results and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: |
+            ${{ runner.temp }}/results/${{ matrix.lang }}.xcresult
+            ${{ runner.temp }}/logs
+          retention-days: 14
+          if-no-files-found: warn
