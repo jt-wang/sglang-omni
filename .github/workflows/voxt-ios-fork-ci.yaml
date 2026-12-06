@@ -35,6 +35,7 @@ env:
   AUDITED_SHAS: >-
     d3aaee8f2bfdd7b762d1ce8f89fb3609ca749688 e3616dd04a7ee2cde6e57e310fcc13c02fb6dcb1
     203d223603811dcfb5f505d692d7c3c8e57c7bff 4c8ad71d4203e15dee3fc46a13807b94c5e22479
+    b19a76bf237f74cd9d5fd9f4865e08b078d874d9
 
 jobs:
   gate:
