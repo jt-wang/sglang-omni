@@ -1,7 +1,7 @@
 # Fork-only CI for jt-wang/sglang-omni; not part of any upstream PR.
 # Runs Voxt's Linux CI and the Mac helper tests against each selected ref.
 # Runs the Go iOS core and VoxtKit Swift tests on macOS.
-# Builds the iOS app and its keyboard, then runs all UI tests in en and zh-Hans.
+# Builds the iOS app and its keyboard, then runs all UI tests in en and zh-Hans on three simulator configurations.
 # The native-runtime job is left out because the PRs touch only Voxt/ios.
 # No secrets are used; the workflow token has read-only contents access.
 # Runs only on clean GitHub-hosted VMs and a freshly created simulator; checkout credentials are not persisted; no shared caches.
@@ -399,9 +399,11 @@ jobs:
       matrix:
         ref: ${{ fromJson(needs.gate.outputs.shas) }}
         lang: [en, zh-Hans]
+        sim: [standard, small, older]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       UI_LANGUAGE: ${{ matrix.lang }}
+      SIM_CONFIG: ${{ matrix.sim }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -439,17 +441,54 @@ jobs:
         working-directory: Voxt/ios/App
         run: xcodegen generate
 
-      - name: Create and boot an iPhone 17 simulator
+      - name: Create and boot the simulator
         run: |
           set -euo pipefail
           # The keyboard UI tests need the on-screen keyboard, not the Mac's.
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
-          runtime=$(xcrun simctl list runtimes -j | jq -er '
+          runtimes=$(xcrun simctl list runtimes -j | jq -c '
             [.runtimes[] | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))]
-            | max_by(.version | split(".") | map(tonumber)) | .identifier
+            | sort_by(.version | split(".") | map(tonumber))
           ')
-          udid=$(xcrun simctl create "voxt-ci-$UI_LANGUAGE" "iPhone 17" "$runtime")
+          if [[ "$runtimes" == '[]' ]]; then
+            echo '::error::No available iOS simulator runtimes'
+            exit 1
+          fi
+          runtime=$(jq -c '.[-1]' <<< "$runtimes")
+          case "$SIM_CONFIG" in
+            standard) devices=("iPhone 17") ;;
+            small) devices=("iPhone SE (3rd generation)" "iPhone 16e" "iPhone 13 mini" "iPhone 12 mini") ;;
+            older)
+              if ! runtime=$(jq -ce '
+                def version_parts: .version | split(".") | map(tonumber);
+                (.[-1] | version_parts) as $newest
+                | map(select((version_parts | .[0]) == 26 and version_parts < $newest))
+                | .[-1]
+              ' <<< "$runtimes"); then
+                available=$(jq -r 'map(.version) | join(", ")' <<< "$runtimes")
+                printf '::error::No iOS 26.x runtime older than the newest runtime. Available iOS runtimes: %s\n' "$available"
+                exit 1
+              fi
+              devices=("iPhone 17" "iPhone 16" "iPhone 15")
+              ;;
+          esac
+
+          read -r runtime_id runtime_version < <(jq -r '[.identifier, .version] | @tsv' <<< "$runtime")
+          device_name=
+          for device in "${devices[@]}"; do
+            if udid=$(xcrun simctl create "voxt-ci-$UI_LANGUAGE-$SIM_CONFIG" "$device" "$runtime_id"); then
+              device_name=$device
+              break
+            fi
+          done
+          if [[ -z "$device_name" ]]; then
+            printf '::error::Could not create a %s simulator on iOS %s. Tried: %s\n' "$SIM_CONFIG" "$runtime_version" "${devices[*]}"
+            exit 1
+          fi
           printf 'UDID=%s\n' "$udid" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/logs"
+          printf 'Simulator: %s on iOS %s\n' "$device_name" "$runtime_version" \
+            | tee "$RUNNER_TEMP/logs/simulator.txt" >> "$GITHUB_STEP_SUMMARY"
           xcrun simctl bootstatus "$udid" -b
 
       - name: Build the app, keyboard, and UI tests
@@ -499,7 +538,7 @@ jobs:
           # The tests share app settings established by the earlier tests.
           xcodebuild test-without-building -project Voxt/ios/App/Voxt.xcodeproj -scheme Voxt \
             -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
-            -resultBundlePath "$RUNNER_TEMP/results/$UI_LANGUAGE.xcresult" \
+            -resultBundlePath "$RUNNER_TEMP/results/$UI_LANGUAGE-$SIM_CONFIG.xcresult" \
             -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= 2>&1 \
             | tee "$RUNNER_TEMP/logs/test.log" \
@@ -521,10 +560,10 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          result_bundle="$RUNNER_TEMP/results/$UI_LANGUAGE.xcresult"
+          result_bundle="$RUNNER_TEMP/results/$UI_LANGUAGE-$SIM_CONFIG.xcresult"
           server_log="$RUNNER_TEMP/logs/fake_server.redacted.log"
           {
-            printf '\n### UI test results (%s)\n\n' "$UI_LANGUAGE"
+            printf '\n### UI test results (%s, %s)\n\n' "$UI_LANGUAGE" "$SIM_CONFIG"
             if [[ ! -d "$result_bundle" ]]; then
               echo 'No result bundle was produced. See the job log.'
             elif test_results=$(xcrun xcresulttool get test-results tests --path "$result_bundle"); then
@@ -533,7 +572,7 @@ jobs:
               echo 'Could not read the test results. See the uploaded result bundle.'
             fi
             if [[ -f "$server_log" ]]; then
-              printf '\n### Fake server requests (method and path only)\n\n```text\n'
+              printf '\n### Fake server requests (%s, %s; method and path only)\n\n```text\n' "$UI_LANGUAGE" "$SIM_CONFIG"
               tail -n 200 "$server_log"
               printf '```\n'
             fi
@@ -557,7 +596,7 @@ jobs:
           TESTED_REF: ${{ matrix.ref }}
         run: |
           set -euo pipefail
-          printf 'name=ios-app-%s-%s\n' "${TESTED_REF//\//-}" "$UI_LANGUAGE" >> "$GITHUB_OUTPUT"
+          printf 'name=ios-app-%s-%s-%s\n' "${TESTED_REF//\//-}" "$UI_LANGUAGE" "$SIM_CONFIG" >> "$GITHUB_OUTPUT"
 
       - name: Upload UI test results and logs
         if: always()
@@ -565,7 +604,7 @@ jobs:
         with:
           name: ${{ steps.artifact.outputs.name }}
           path: |
-            ${{ runner.temp }}/results/${{ matrix.lang }}.xcresult
+            ${{ runner.temp }}/results/${{ matrix.lang }}-${{ matrix.sim }}.xcresult
             ${{ runner.temp }}/logs
           retention-days: 14
           if-no-files-found: warn
