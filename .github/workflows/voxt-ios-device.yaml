@@ -13,6 +13,9 @@
 name: Voxt iOS device harness (fork CI)
 
 on:
+  # GitHub lists a workflow only after it has run once; a push here runs only the gate, which rejects the empty ref.
+  push:
+    branches: [ci/voxt-ios-device]
   workflow_dispatch:
     inputs:
       ref:
