@@ -1,0 +1,271 @@
+# Fork-only CI for jt-wang/sglang-omni; not part of any upstream PR.
+# Builds the device-harness branches ci/wang-215-device and ci/wang-216-device.
+# Runs UI tests in en and zh-Hans with an in-runner loopback fake server.
+# The harness uses the unique app name "Voxt Upstream Test" and bundle io.jingtao.voxtupstream.
+# No secrets are used; the workflow token has read-only contents access.
+# Device products are unsigned; the simulator uses ad hoc signing only.
+# Runs only on clean GitHub-hosted VMs and a freshly created simulator; checkout credentials are not persisted; no shared caches.
+# GitHub-owned actions (actions/checkout v4, actions/setup-go v5, actions/upload-artifact v4) are pinned to the commits their release tags pointed to on 2026-12-05; this is a trust decision recorded in WANG-238, not a source review.
+# Expected network destinations (documentation, not an egress control):
+# - proxy.golang.org / sum.golang.org: Go modules and toolchain, checked by go.sum and the checksum DB.
+# - github.com: checkout, the XcodeGen release zip and MyGo SQLite library (both SHA-256 checked), and the pinned upstream commit for the vendored-tree comparison.
+# - results.actions.githubusercontent.com / GitHub artifact service: the uploaded results.
+name: Voxt iOS device harness (fork CI)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: One full reviewed commit SHA
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency: { group: 'voxt-ios-device-${{ github.ref }}', cancel-in-progress: false }
+
+env:
+  # Reviewed in WANG-238; a new head is added only after its review.
+  DEVICE_SHAS: >-
+    01746c23cff87266b1b9591ec908871bd5ae2b99 e0d63a48aff7d015b16b543f295e60345b2b3403
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Select an audited commit
+        id: resolve
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUESTED_REF" =~ ^[[:xdigit:]]{40}$ || " $DEVICE_SHAS " != *" $REQUESTED_REF "* ]]; then
+            echo '::error::Ref must be one full commit SHA from DEVICE_SHAS'
+            exit 1
+          fi
+          printf 'sha=%s\n' "$REQUESTED_REF" >> "$GITHUB_OUTPUT"
+
+      # vendor-mygo.sh --check downloads MyGo v0.5.5 and runs its upstream tests, which are outside this fork's audit.
+      # Upstream main already runs that check on this exact tree, so only prove the tree is unchanged here.
+      - name: Verify audited commit and vendored tree
+        env:
+          SELECTED_SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          printf 'Workflow commit: %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          git init -q "$RUNNER_TEMP/verify"
+          cd "$RUNNER_TEMP/verify"
+          # Background auto-gc after one shallow fetch rewrites .git/shallow under the next one.
+          git config gc.auto 0
+          git config maintenance.auto false
+          upstream=96e99a8cce041ad5c841e244d4c1df68dab1fbda
+          git fetch -q --no-tags --depth=1 https://github.com/sgl-project/sglang-omni.git "$upstream"
+          git fetch -q --no-tags --depth=1 https://github.com/jt-wang/sglang-omni.git "$SELECTED_SHA"
+          test "$(git rev-parse "$SELECTED_SHA^{commit}")" = "$SELECTED_SHA"
+          git diff --stat --exit-code "$upstream" "$SELECTED_SHA" -- Voxt/third_party Voxt/go.mod Voxt/go.sum
+          printf '\n%s: vendored tree and Go module files unchanged.\n' "$SELECTED_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  simulator:
+    needs: gate
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [en, zh-Hans]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      UI_LANGUAGE: ${{ matrix.lang }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache: false
+
+      - name: Install XcodeGen 2.49.0
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/xcodegen.zip"
+          curl -fsSL --retry 3 -o "$archive" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          printf '%s  %s\n' ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53 "$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/xcodegen"
+          xcodegen=$(find "$RUNNER_TEMP/xcodegen" -type f -name xcodegen -print -quit)
+          test -x "$xcodegen"
+          dirname "$xcodegen" >> "$GITHUB_PATH"
+          "$xcodegen" --version
+
+      - name: Generate the Xcode project
+        working-directory: Voxt/ios/App
+        run: xcodegen generate
+
+      - name: Create and boot an iPhone 17 simulator
+        run: |
+          set -euo pipefail
+          # The keyboard UI tests need the on-screen keyboard, not the Mac's.
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          runtime=$(xcrun simctl list runtimes -j | jq -er '
+            [.runtimes[] | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))]
+            | max_by(.version | split(".") | map(tonumber)) | .identifier
+          ')
+          udid=$(xcrun simctl create "voxt-ci-$UI_LANGUAGE" "iPhone 17" "$runtime")
+          printf 'UDID=%s\n' "$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+
+      - name: Build the app, keyboard, and UI tests
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          xcodebuild build-for-testing -project Voxt/ios/App/Voxt.xcodeproj -scheme Voxt \
+            -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= 2>&1 \
+            | tee "$RUNNER_TEMP/logs/build.log" \
+            | if command -v xcbeautify >/dev/null; then xcbeautify; else cat; fi
+          keyboard=$(find "$RUNNER_TEMP/dd/Build/Products" -type d \
+            -path '*/Voxt.app/PlugIns/VoxtKeyboardExtension.appex' -print -quit)
+          if [[ -z "$keyboard" ]]; then
+            echo '::error::VoxtKeyboardExtension.appex is missing from Voxt.app/PlugIns'
+            exit 1
+          else
+            printf 'Embedded keyboard: %s\n' "$keyboard"
+          fi
+
+      - name: Grant microphone access where possible
+        # The test also taps the system prompt.
+        run: xcrun simctl privacy "$UDID" grant microphone io.jingtao.voxtupstream || true
+
+      - name: Run all UI tests
+        env:
+          TEST_RUNNER_VOXT_UI_LANGUAGE: ${{ matrix.lang }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          # The tests share app settings established by the earlier tests.
+          xcodebuild test-without-building -project Voxt/ios/App/Voxt.xcodeproj -scheme Voxt \
+            -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
+            -resultBundlePath "$RUNNER_TEMP/results/$UI_LANGUAGE.xcresult" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= 2>&1 \
+            | tee "$RUNNER_TEMP/logs/test.log" \
+            | if command -v xcbeautify >/dev/null; then xcbeautify; else cat; fi
+
+      - name: Summarize UI test results
+        if: always()
+        run: |
+          set -euo pipefail
+          result_bundle="$RUNNER_TEMP/results/$UI_LANGUAGE.xcresult"
+          {
+            printf '\n### UI test results (%s)\n\n' "$UI_LANGUAGE"
+            if [[ ! -d "$result_bundle" ]]; then
+              echo 'No result bundle was produced. See the job log.'
+            elif test_results=$(xcrun xcresulttool get test-results tests --path "$result_bundle"); then
+              printf '```json\n%s\n```\n' "$test_results"
+            else
+              echo 'Could not read the test results. See the uploaded result bundle.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload UI test results and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: device-harness-sim-${{ needs.gate.outputs.sha }}-${{ matrix.lang }}
+          path: |
+            ${{ runner.temp }}/results/${{ matrix.lang }}.xcresult
+            ${{ runner.temp }}/logs
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Shut down and delete the simulator
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -n "${UDID:-}" ]]; then
+            xcrun simctl shutdown "$UDID" || true
+            xcrun simctl delete "$UDID"
+          fi
+
+  device-build:
+    needs: gate
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: Voxt/go.mod
+          cache: false
+
+      - name: Install XcodeGen 2.49.0
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/xcodegen.zip"
+          curl -fsSL --retry 3 -o "$archive" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          printf '%s  %s\n' ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53 "$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/xcodegen"
+          xcodegen=$(find "$RUNNER_TEMP/xcodegen" -type f -name xcodegen -print -quit)
+          test -x "$xcodegen"
+          dirname "$xcodegen" >> "$GITHUB_PATH"
+          "$xcodegen" --version
+
+      - name: Generate the Xcode project
+        working-directory: Voxt/ios/App
+        run: xcodegen generate
+
+      - name: Build unsigned device products
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          xcodebuild build-for-testing -project Voxt/ios/App/Voxt.xcodeproj -scheme Voxt \
+            -destination generic/platform=iOS -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= 2>&1 \
+            | tee "$RUNNER_TEMP/logs/build.log"
+
+      - name: Verify and package the device products
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dd/Build"
+          test -d Products/Debug-iphoneos/Voxt.app/PlugIns/VoxtKeyboardExtension.appex
+          test -d Products/Debug-iphoneos/VoxtUITests-Runner.app
+          xctestruns=$(find Products -type f -name '*.xctestrun' -print)
+          if [[ -z "$xctestruns" || "$xctestruns" == *$'\n'* ]]; then
+            echo '::error::Expected exactly one .xctestrun in Build/Products'
+            exit 1
+          fi
+          tar -C "$RUNNER_TEMP/dd/Build" -czf "$RUNNER_TEMP/device-products.tar.gz" Products
+          (cd "$RUNNER_TEMP" && shasum -a 256 device-products.tar.gz > device-products.sha256)
+          {
+            printf '\n### Unsigned device products\n\n```text\n'
+            cat "$RUNNER_TEMP/device-products.sha256"
+            printf '\n'
+            find Products -maxdepth 4 \( -type d \( -name '*.app' -o -name '*.appex' -o -name '*.framework' -o -name '*.bundle' -o -name '*.xctest' \) -o -type f -name '*.xctestrun' \) -print
+            find Products -maxdepth 4 -type f -exec file {} + | awk '/:.*Mach-O/'
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload device products and build log
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: device-products-${{ needs.gate.outputs.sha }}
+          path: |
+            ${{ runner.temp }}/device-products.tar.gz
+            ${{ runner.temp }}/device-products.sha256
+            ${{ runner.temp }}/logs/build.log
+          retention-days: 3
+          if-no-files-found: error
