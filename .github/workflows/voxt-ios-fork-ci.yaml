@@ -86,7 +86,12 @@ jobs:
           # Background auto-gc after one shallow fetch rewrites .git/shallow under the next one.
           git config gc.auto 0
           git config maintenance.auto false
-          upstream=96e99a8cce041ad5c841e244d4c1df68dab1fbda
+          # Upstream commit the current stack forked from; the gate asserts each
+          # audited head changes no vendored file or Go module file relative to it.
+          # Move it when the stack merges a newer upstream base (khazic's branch now
+          # carries upstream #4883 and #4940, which touch Voxt/third_party/mygo).
+          # Allowlisted heads predating the new base no longer pass this check.
+          upstream=3abfc940695a43d679cda631d922c4b4447889d8
           git fetch -q --no-tags --depth=1 https://github.com/sgl-project/sglang-omni.git "$upstream"
           for sha in $SELECTED_SHAS; do
             git fetch -q --no-tags --depth=1 https://github.com/jt-wang/sglang-omni.git "$sha"
