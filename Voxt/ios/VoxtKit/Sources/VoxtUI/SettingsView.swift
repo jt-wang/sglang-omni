@@ -1,11 +1,13 @@
 import SwiftUI
 import VoxtBridge
+import VoxtDesign
 import VoxtKit
 
 /// Settings: the models first (what the features need), then the
 /// features, the languages and the dictionary.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         Form {
@@ -45,8 +47,8 @@ struct SettingsView: View {
             }
             Section {
                 Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
         .navigationTitle(L("Settings"))
@@ -57,7 +59,9 @@ struct LanguageModelSettings: View {
     @ObservedObject var model: AppModel
     @State private var testing = false
     @State private var testResult: String?
+    @State private var testSucceeded = false
     @State private var testTask: Task<Void, Never>?
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         let lm = $model.settings.languageModel
@@ -69,9 +73,11 @@ struct LanguageModelSettings: View {
                 }
                 .accessibilityIdentifier("lm.service")
                 TextField(preset?.baseURL ?? L("API address, https://…/v1"), text: lm.baseURL)
+                    .voxtText(.mono)
                     .plainInput()
                     .accessibilityIdentifier("lm.baseURL")
                 TextField(preset?.defaultModel ?? L("Model"), text: lm.model)
+                    .voxtText(.mono)
                     .plainInput()
                     .accessibilityIdentifier("lm.model")
                 if let models = preset?.models, !models.isEmpty {
@@ -82,12 +88,15 @@ struct LanguageModelSettings: View {
                 }
             } footer: {
                 Text(L("Leave the address and the model empty to use the service's defaults."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
             Section {
                 KeyField(model: model, title: preset?.keyOptional == true ? L("API key (optional)") : L("API key"),
                          account: KeyAccount.languageModel(model.settings.languageModel.preset), identifier: "lm.key")
                 if let url = preset?.keyURL.flatMap(URL.init(string:)) {
                     Link(L("Get an API key"), destination: url)
+                        .voxtText(.callout)
                 }
             }
             Section {
@@ -98,7 +107,7 @@ struct LanguageModelSettings: View {
                     .disabled(testing)
                     .accessibilityIdentifier("lm.test")
                 if let testResult {
-                    Text(testResult).font(.callout).foregroundStyle(.secondary)
+                    VoxtNotice(tone: testSucceeded ? .neutral : .error, message: testResult)
                         .accessibilityIdentifier("lm.result")
                 }
             }
@@ -111,6 +120,7 @@ struct LanguageModelSettings: View {
             model.settings.languageModel.baseURL = ""
             model.settings.languageModel.model = ""
             testResult = nil
+            testSucceeded = false
         }
         .onDisappear {
             testTask?.cancel()
@@ -129,9 +139,11 @@ struct LanguageModelSettings: View {
         do {
             let result = try await model.core.testProvider(model.settings.languageModel.provider(keys: model.keys))
             guard !Task.isCancelled else { return }
+            testSucceeded = true
             testResult = L("Connected in %d ms.", result.latencyMillis)
         } catch {
             guard !Task.isCancelled else { return }
+            testSucceeded = false
             testResult = L("Not connected: %@", error.localizedDescription)
         }
     }
@@ -152,6 +164,7 @@ struct KeyField: View {
 
     var body: some View {
         SecureField(title, text: $key)
+            .voxtText(.mono)
             .plainInput()
             .accessibilityIdentifier(identifier)
             .task(id: account) {
@@ -172,9 +185,10 @@ struct KeyField: View {
                 }
             }
         if let refused {
-            Text(L("The key could not be saved in this iPhone's Keychain (error %d).", Int(refused)))
-                .font(.footnote)
-                .foregroundStyle(.orange)
+            VoxtNotice(
+                tone: .warning,
+                message: L("The key could not be saved in this iPhone's Keychain (error %d).", Int(refused))
+            )
         }
     }
 }
@@ -183,7 +197,9 @@ struct SpeechSettings: View {
     @ObservedObject var model: AppModel
     @State private var testing = false
     @State private var testResult: String?
+    @State private var testSucceeded = false
     @State private var testTask: Task<Void, Never>?
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         let speech = $model.settings.speech
@@ -205,6 +221,8 @@ struct SpeechSettings: View {
                     Toggle(L("Only on this iPhone"), isOn: speech.requireOffline)
                 } footer: {
                     Text(L("Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
             case .remote:
                 Section {
@@ -215,9 +233,11 @@ struct SpeechSettings: View {
                         .accessibilityIdentifier("speech.service")
                     }
                     TextField(preset?.endpoint ?? L("Address, default https://api.openai.com/v1"), text: speech.endpoint)
+                        .voxtText(.mono)
                         .plainInput()
                         .accessibilityIdentifier("speech.endpoint")
                     TextField(preset?.defaultModel ?? L("Model, default gpt-4o-mini-transcribe"), text: speech.model)
+                        .voxtText(.mono)
                         .plainInput()
                         .accessibilityIdentifier("speech.model")
                     if let models = preset?.models, !models.isEmpty {
@@ -228,16 +248,20 @@ struct SpeechSettings: View {
                     }
                     if preset?.appID == true {
                         TextField(L("App ID (optional)"), text: speech.appID)
+                            .voxtText(.mono)
                             .plainInput()
                     }
                 } footer: {
                     Text(L("Leave the address and the model empty to use the service's defaults."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
                 Section {
                     KeyField(model: model, title: L("API key"),
                              account: KeyAccount.speech(model.settings.speech.preset), identifier: "speech.key")
                     if let url = preset?.keyURL.flatMap(URL.init(string:)) {
                         Link(L("Get an API key"), destination: url)
+                            .voxtText(.callout)
                     }
                 }
                 Section {
@@ -248,7 +272,7 @@ struct SpeechSettings: View {
                     .disabled(testing)
                     .accessibilityIdentifier("speech.test")
                     if let testResult {
-                        Text(testResult).font(.callout).foregroundStyle(.secondary)
+                        VoxtNotice(tone: testSucceeded ? .neutral : .error, message: testResult)
                             .accessibilityIdentifier("speech.result")
                     }
                 }
@@ -275,6 +299,7 @@ struct SpeechSettings: View {
         testing = false
         if clearResult {
             testResult = nil
+            testSucceeded = false
         }
     }
 
@@ -288,9 +313,11 @@ struct SpeechSettings: View {
         do {
             let result = try await model.core.testSpeech(model.settings.speech.provider(keys: model.keys))
             guard !Task.isCancelled else { return }
+            testSucceeded = true
             testResult = L("Connected in %d ms.", result.latencyMillis)
         } catch {
             guard !Task.isCancelled else { return }
+            testSucceeded = false
             testResult = L("Not connected: %@", error.localizedDescription)
         }
     }
@@ -300,6 +327,7 @@ struct FeatureSettingsView: View {
     var title: String
     @Binding var feature: AppSettings.FeatureSettings
     var structure: Bool
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         Form {
@@ -311,6 +339,8 @@ struct FeatureSettingsView: View {
                 }
             } footer: {
                 Text(L("The language model removes fillers and false starts and fixes punctuation, without changing what you said."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
             PromptSection(prompt: $feature.prompt)
         }
@@ -335,14 +365,20 @@ struct TranslateSettings: View {
 
 struct PromptSection: View {
     @Binding var prompt: String
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         Section {
-            TextEditor(text: $prompt).frame(minHeight: 100)
+            TextEditor(text: $prompt)
+                .voxtText(.body)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .frame(minHeight: 100)
         } header: {
             Text(L("Your rules"))
         } footer: {
             Text(L("Added to Voxt's rules for this feature, for example \"Write numbers as digits\"."))
+                .voxtText(.footnote)
+                .foregroundStyle(theme.colors.textSecondary.color)
         }
     }
 }
@@ -366,6 +402,7 @@ struct LanguagePicker: View {
 struct OtherLanguages: View {
     @ObservedObject var model: AppModel
     @State private var search = ""
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         let chosen = Set(model.settings.general.otherLanguages)
@@ -378,10 +415,14 @@ struct OtherLanguages: View {
                 }
             } label: {
                 HStack {
-                    Text(language.displayName(chinese: showsChinese)).foregroundStyle(.primary)
+                    Text(language.displayName(chinese: showsChinese))
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
                     Spacer()
                     if chosen.contains(language.code) {
-                        Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(theme.colors.ink.color)
                     }
                 }
             }

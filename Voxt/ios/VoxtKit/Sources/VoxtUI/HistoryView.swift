@@ -1,67 +1,86 @@
 import SwiftUI
+import VoxtDesign
 import VoxtKit
 
 /// The finished sessions, newest first.
 struct HistoryView: View {
     @ObservedObject var model: AppModel
     @State private var confirmClear = false
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
-        List {
-            if !model.unsent.isEmpty {
-                Section(L("Not sent")) {
-                    ForEach(model.unsent) { take in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Label(take.feature.label, systemImage: take.feature.symbol)
-                                Spacer()
-                                Text(take.date, style: .relative)
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            Text(reason(take)).lineLimit(3)
-                            HStack {
-                                Text(L("%.1f s", take.seconds)).font(.caption).foregroundStyle(.secondary)
-                                Spacer()
-                                if model.retryingID == take.id {
-                                    ProgressView()
-                                } else {
-                                    Button(L("Retry"), systemImage: "arrow.clockwise") { Task { await model.retry(take) } }
-                                        .buttonStyle(.borderless)
-                                        .disabled(model.retryingID != nil)
+        Group {
+            if model.history.isEmpty && model.unsent.isEmpty {
+                VoxtEmptyState(symbol: "clock", title: L("Your transcripts appear here."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+            } else {
+                List {
+                    if !model.unsent.isEmpty {
+                        Section {
+                            ForEach(model.unsent) { take in
+                                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                    HStack {
+                                        VoxtBadge(take.feature.label, symbol: take.feature.symbol)
+                                        Spacer()
+                                        Text(take.date, style: .relative)
+                                            .voxtText(.caption)
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    Text(reason(take))
+                                        .voxtText(.body)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                        .lineLimit(3)
+                                    HStack {
+                                        Text(L("%.1f s", take.seconds))
+                                            .voxtText(.caption)
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                        Spacer()
+                                        if model.retryingID == take.id {
+                                            ProgressView()
+                                                .tint(theme.colors.ink.color)
+                                        } else {
+                                            Button(L("Retry"), systemImage: "arrow.clockwise") { Task { await model.retry(take) } }
+                                                .buttonStyle(.voxt(.secondary, size: .compact))
+                                                .disabled(model.retryingID != nil)
+                                        }
+                                    }
                                 }
+                                .padding(.vertical, VoxtSpacing.sp1)
+                                .deleteDisabled(model.retryingID == take.id)
                             }
+                            .onDelete { offsets in
+                                model.deleteUnsent(Set(offsets.map { model.unsent[$0].id }))
+                            }
+                        } header: {
+                            VoxtSectionHeader(L("Not sent"))
+                                .textCase(nil)
                         }
-                        .deleteDisabled(model.retryingID == take.id)
+                    }
+                    ForEach(model.history) { entry in
+                        NavigationLink {
+                            HistoryDetail(entry: entry)
+                        } label: {
+                            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                HStack {
+                                    VoxtBadge(entry.feature.label, symbol: entry.feature.symbol)
+                                    Spacer()
+                                    Text(entry.date, style: .relative)
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Text(entry.title.isEmpty ? entry.result : entry.title)
+                                    .voxtText(.body)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                    .lineLimit(3)
+                            }
+                            .padding(.vertical, VoxtSpacing.sp1)
+                        }
                     }
                     .onDelete { offsets in
-                        model.deleteUnsent(Set(offsets.map { model.unsent[$0].id }))
+                        model.deleteHistory(Set(offsets.map { model.history[$0].id }))
                     }
                 }
-            }
-            if model.history.isEmpty && model.unsent.isEmpty {
-                Text(L("Your transcripts appear here."))
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(model.history) { entry in
-                NavigationLink {
-                    HistoryDetail(entry: entry)
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Label(entry.feature.label, systemImage: entry.feature.symbol)
-                            Spacer()
-                            Text(entry.date, style: .relative)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        Text(entry.title.isEmpty ? entry.result : entry.title)
-                            .lineLimit(3)
-                    }
-                }
-            }
-            .onDelete { offsets in
-                model.deleteHistory(Set(offsets.map { model.history[$0].id }))
             }
         }
         .navigationTitle(L("History"))
@@ -89,37 +108,74 @@ struct HistoryView: View {
 struct HistoryDetail: View {
     var entry: HistoryEntry
     @Environment(\.locale) private var locale
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         List {
             Section {
                 if !entry.title.isEmpty {
-                    Text(entry.title).font(.headline)
+                    Text(entry.title)
+                        .voxtText(.cardTitle)
+                        .foregroundStyle(theme.colors.textPrimary.color)
                 }
-                Text(entry.result).textSelection(.enabled)
-                HStack {
+                Text(entry.result)
+                    .voxtText(.body)
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .textSelection(.enabled)
+                HStack(spacing: VoxtSpacing.sp2) {
                     Button(L("Copy"), systemImage: "doc.on.doc") { Clipboard.copy(entry.result) }
+                        .buttonStyle(.voxt(.secondary, size: .compact))
                     ShareLink(item: entry.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
+                        .buttonStyle(.voxt(.subtle, size: .compact))
                 }
-                .buttonStyle(.borderless)
+                .padding(.top, VoxtSpacing.sp1)
             }
             if !entry.warning.isEmpty {
-                Section(L("Kept as recognised")) { Text(entry.warning).font(.callout) }
+                Section {
+                    VoxtNotice(tone: .warning, message: entry.warning)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                } header: {
+                    VoxtSectionHeader(L("Kept as recognised"))
+                        .textCase(nil)
+                }
             }
             if !entry.source.isEmpty {
-                Section(entry.feature == .rewrite ? L("Text to rewrite") : L("Text to translate")) {
-                    Text(entry.source).textSelection(.enabled)
+                Section {
+                    Text(entry.source)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .textSelection(.enabled)
+                } header: {
+                    VoxtSectionHeader(entry.feature == .rewrite ? L("Text to rewrite") : L("Text to translate"))
+                        .textCase(nil)
                 }
             }
             if !entry.speech.isEmpty {
-                Section(entry.feature == .rewrite ? L("Instruction") : L("What was recognised")) {
-                    Text(entry.speech).textSelection(.enabled)
+                Section {
+                    Text(entry.speech)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .textSelection(.enabled)
+                } header: {
+                    VoxtSectionHeader(entry.feature == .rewrite ? L("Instruction") : L("What was recognised"))
+                        .textCase(nil)
                 }
             }
             Section {
-                LabeledContent(L("Feature"), value: entry.feature.label)
-                LabeledContent(L("Date"), value: entry.date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)))
-                LabeledContent(L("Duration"), value: L("%.1f s", entry.seconds))
+                LabeledContent(L("Feature")) {
+                    VoxtBadge(entry.feature.label, symbol: entry.feature.symbol)
+                }
+                LabeledContent(L("Date")) {
+                    Text(entry.date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)))
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+                LabeledContent(L("Duration")) {
+                    Text(L("%.1f s", entry.seconds))
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
             }
         }
         .navigationTitle(entry.feature.label)

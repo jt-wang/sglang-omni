@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxtDesign
 import VoxtKit
 
 /// The voice screen: pick a feature, hold nothing, tap to record and tap
@@ -9,10 +10,11 @@ struct VoiceView: View {
     /// The source editor's keyboard: it goes when a session starts, so
     /// that the result below is not hidden behind it.
     @FocusState private var editing: Bool
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 20) {
+            VStack(spacing: VoxtSpacing.sp5) {
                 Picker(L("Feature"), selection: $session.feature) {
                     ForEach(Feature.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
                 }
@@ -27,7 +29,10 @@ struct VoiceView: View {
                 if session.feature != .transcribe {
                     sourceEditor
                 }
-                RecordButton(state: session.state, level: session.level) {
+                VoxtMicOrb(
+                    state: micOrbState,
+                    accessibilityLabel: session.state == .recording ? L("Stop recording") : L("Start recording")
+                ) {
                     editing = false
                     Task {
                         if session.state == .recording {
@@ -37,11 +42,15 @@ struct VoiceView: View {
                         }
                     }
                 }
+                .padding(.vertical, VoxtSpacing.sp2)
+                .accessibilityIdentifier("voice.record")
                 status
                 ResultCard(session: session)
             }
-            .padding()
+            .padding(.horizontal, VoxtSpacing.gutter)
+            .padding(.vertical, VoxtSpacing.sp4)
         }
+        .background(theme.colors.canvas.color.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Voxt")
         .inlineTitle()
@@ -49,6 +58,17 @@ struct VoiceView: View {
             if session.isBusy {
                 Button(L("Cancel"), role: .cancel) { session.cancel() }
             }
+        }
+    }
+
+    private var micOrbState: VoxtMicOrbState {
+        switch session.state {
+        case .recording:
+            return .recording(level: session.level)
+        case .starting, .recognizing, .composing:
+            return .busy
+        case .idle, .done, .failed:
+            return .idle
         }
     }
 
@@ -65,35 +85,29 @@ struct VoiceView: View {
                      : L("Say what to change in the answer."))
             }
         }
-        .font(.callout)
-        .foregroundStyle(.secondary)
+        .voxtText(.callout)
+        .foregroundStyle(theme.colors.textSecondary.color)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var sourceEditor: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
             if session.feature == .translate || session.turns.isEmpty {
-                TextEditor(text: $session.source)
-                    .frame(minHeight: 90, maxHeight: 160)
-                    .padding(6)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
-                    .overlay(alignment: .topLeading) {
-                        if session.source.isEmpty {
-                            Text(session.feature == .translate ? L("Text to translate (optional)") : L("Text to rewrite (optional)"))
-                                .foregroundStyle(.tertiary)
-                                .padding(12)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .disabled(session.isBusy)
-                    .focused($editing)
-                    .accessibilityIdentifier("voice.source")
+                VoxtTextArea(
+                    text: $session.source,
+                    placeholder: session.feature == .translate ? L("Text to translate (optional)") : L("Text to rewrite (optional)"),
+                    isFocused: editing
+                )
+                .disabled(session.isBusy)
+                .focused($editing)
+                .accessibilityIdentifier("voice.source")
             }
-            HStack {
+            HStack(spacing: VoxtSpacing.sp2) {
                 if session.feature == .translate || session.turns.isEmpty {
                     Button(L("Paste"), systemImage: "doc.on.clipboard") {
                         session.source = Clipboard.text ?? session.source
                     }
+                    .buttonStyle(.voxt(.subtle, size: .compact))
                     .disabled(session.isBusy)
                 }
                 if session.feature == .translate {
@@ -101,70 +115,45 @@ struct VoiceView: View {
                         editing = false
                         session.translateTyped()
                     }
-                        .disabled(session.isBusy || session.source.isEmpty)
-                        .accessibilityIdentifier("voice.translate")
+                    .buttonStyle(.voxt(.secondary, size: .compact))
+                    .disabled(session.isBusy || session.source.isEmpty)
+                    .accessibilityIdentifier("voice.translate")
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 if session.feature == .rewrite && !session.turns.isEmpty {
                     Button(L("New conversation"), systemImage: "arrow.counterclockwise") { session.clearConversation() }
+                        .buttonStyle(.voxt(.subtle, size: .compact))
                         .disabled(session.isBusy)
                 }
             }
-            .buttonStyle(.bordered)
-            .font(.callout)
         }
     }
 
     private var status: some View {
         Group {
             switch session.state {
-            case .idle, .starting, .done: EmptyView()
-            case .recording: Text(L("Listening… tap to stop"))
-            case .recognizing: Label(L("Recognising speech…"), systemImage: "waveform")
-            case .composing: Label(L("Asking the language model…"), systemImage: "sparkles")
+            case .idle, .starting, .done:
+                EmptyView()
+            case .recording:
+                Text(L("Listening… tap to stop"))
+                    .voxtText(.callout)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .multilineTextAlignment(.center)
+            case .recognizing:
+                Label(L("Recognising speech…"), systemImage: "waveform")
+                    .voxtText(.callout)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .multilineTextAlignment(.center)
+            case .composing:
+                Label(L("Asking the language model…"), systemImage: "sparkles")
+                    .voxtText(.callout)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .multilineTextAlignment(.center)
             case .failed(let problem):
-                Label(problem.message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                VoxtNotice(tone: .error, message: problem.message)
             }
         }
-        .font(.callout)
-        .multilineTextAlignment(.center)
         .accessibilityIdentifier("voice.status")
-    }
-}
-
-/// The round record button, with the input's level around it.
-struct RecordButton: View {
-    var state: SessionState
-    var level: Float
-    var action: () -> Void
-
-    var body: some View {
-        let recording = state == .recording
-        let busy = state == .starting || state == .recognizing || state == .composing
-        Button(action: action) {
-            ZStack {
-                Circle()
-                    .fill(recording ? Color.red.opacity(0.18) : Color.accentColor.opacity(0.12))
-                    .scaleEffect(recording ? 1 + CGFloat(level) * 0.35 : 1)
-                    .animation(.easeOut(duration: 0.1), value: level)
-                Circle()
-                    .fill(recording ? Color.red : Color.accentColor)
-                    .padding(18)
-                if busy {
-                    ProgressView().tint(.white)
-                } else {
-                    Image(systemName: recording ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 34, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-            }
-            .frame(width: 128, height: 128)
-        }
-        .buttonStyle(.plain)
-        .disabled(busy)
-        .accessibilityLabel(recording ? L("Stop recording") : L("Start recording"))
-        .accessibilityIdentifier("voice.record")
     }
 }
 
@@ -173,41 +162,47 @@ struct RecordButton: View {
 struct ResultCard: View {
     @ObservedObject var session: VoiceSession
     @Environment(\.locale) private var locale
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         let _ = locale
         if session.state == .done, !session.result.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                if !session.title.isEmpty {
-                    Text(session.title).font(.headline)
-                }
-                Text(session.result)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("voice.result")
-                if let problem = session.warningProblem {
-                    Label(L("Kept as recognised: %@", problem.message), systemImage: "info.circle")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                }
-                HStack {
-                    Button(L("Copy"), systemImage: "doc.on.doc") { Clipboard.copy(session.result) }
-                    ShareLink(item: session.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
-                }
-                .buttonStyle(.bordered)
-                if !session.speech.isEmpty && session.speech != session.result {
-                    DisclosureGroup(L("What was recognised")) {
-                        Text(session.speech)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+            VoxtCard(surface: .filled) {
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+                    if !session.title.isEmpty {
+                        Text(session.title)
+                            .voxtText(.cardTitle)
+                            .foregroundStyle(theme.colors.textPrimary.color)
                     }
-                    .font(.callout)
+                    Text(session.result)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("voice.result")
+                    if let problem = session.warningProblem {
+                        VoxtNotice(tone: .warning, message: L("Kept as recognised: %@", problem.message))
+                    }
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        Button(L("Copy"), systemImage: "doc.on.doc") { Clipboard.copy(session.result) }
+                            .buttonStyle(.voxt(.secondary, size: .compact))
+                        ShareLink(item: session.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
+                            .buttonStyle(.voxt(.subtle, size: .compact))
+                    }
+                    if !session.speech.isEmpty && session.speech != session.result {
+                        DisclosureGroup(L("What was recognised")) {
+                            Text(session.speech)
+                                .voxtText(.callout)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, VoxtSpacing.sp1)
+                        }
+                        .voxtText(.callout)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                    }
                 }
             }
-            .padding()
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
         }
     }
 }

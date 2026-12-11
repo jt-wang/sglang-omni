@@ -1,5 +1,6 @@
 import SwiftUI
 import VoxtBridge
+import VoxtDesign
 #if os(iOS)
 import UIKit
 #endif
@@ -14,6 +15,8 @@ public struct KeyboardView: View {
     let showsNextKeyboard: Bool
     let nextKeyboard: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var modePill
     /// A finger is on the hero button (one press per touch).
     @State private var touching = false
@@ -25,6 +28,10 @@ public struct KeyboardView: View {
 
     /// How far the finger slides before the side changes.
     static let sideDistance: CGFloat = 36
+
+    private var theme: VoxtTheme {
+        VoxtTheme(colorScheme: scheme, contrast: contrast)
+    }
 
     public init(model: KeyboardModel, showsNextKeyboard: Bool, nextKeyboard: @escaping () -> Void) {
         self.model = model
@@ -39,13 +46,15 @@ public struct KeyboardView: View {
                 .padding(.top, 10)
             Spacer(minLength: 6)
             centerStage
-                .animation(.spring(response: 0.3, dampingFraction: 0.84), value: stageKey)
+                .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: stageKey)
             Spacer(minLength: 6)
             dock
                 .padding(.horizontal, 10)
-                .padding(.bottom, 8)
+                .padding(.bottom, VoxtSpacing.sp2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.voxtTheme, theme)
+        .tint(theme.colors.ink.color)
         .environment(\.locale, AppLocalization.locale(for: model.language))
         .onAppear(perform: model.appear)
         .onDisappear {
@@ -78,8 +87,8 @@ public struct KeyboardView: View {
             case .off, .needsFullAccess:
                 Text("Voxt")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .padding(.horizontal, VoxtSpacing.sp3)
                     .padding(.vertical, 5)
                     .background(Capsule().fill(pillTrackFill))
             default:
@@ -98,9 +107,9 @@ public struct KeyboardView: View {
         .background(
             Capsule()
                 .fill(pillTrackFill)
-                .overlay(Capsule().stroke(hairlineColor, lineWidth: 0.5))
+                .overlay(Capsule().stroke(hairlineColor, lineWidth: VoxtBorder.hairline))
         )
-        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: active)
+        .animation(VoxtMotion.resolved(VoxtMotion.snappy, reduceMotion: reduceMotion), value: active)
     }
 
     private func modeSegment(_ feature: DictationFeature, title: String, symbol: String, selected: Bool) -> some View {
@@ -117,14 +126,14 @@ public struct KeyboardView: View {
                 Text(title)
                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
             }
-            .foregroundStyle(selected ? Color.primary : Color.secondary)
+            .foregroundStyle(selected ? theme.colors.textPrimary.color : theme.colors.textSecondary.color)
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .background {
                 if selected {
                     Capsule()
                         .fill(pillThumbFill)
-                        .shadow(color: .black.opacity(scheme == .dark ? 0.32 : 0.09), radius: 3, x: 0, y: 1)
+                        .shadow(color: .black.opacity(theme.isDark ? 0.32 : 0.09), radius: 3, x: 0, y: 1)
                         .matchedGeometryEffect(id: "modeThumb", in: modePill)
                 }
             }
@@ -139,13 +148,13 @@ public struct KeyboardView: View {
             Haptics.select()
             model.select(next)
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: VoxtSpacing.sp2) {
                 RecordingDot()
                 Text(model.choice == .translate ? K("Translate") : K("Transcribe"))
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.primary)
+                    .foregroundStyle(theme.colors.textPrimary.color)
                 Circle()
-                    .fill(Color.secondary.opacity(0.45))
+                    .fill(theme.colors.textSecondary.opacity(0.45).color)
                     .frame(width: 3, height: 3)
                 Elapsed(since: model.startedAt)
             }
@@ -154,7 +163,7 @@ public struct KeyboardView: View {
             .background(
                 Capsule()
                     .fill(pillTrackFill)
-                    .overlay(Capsule().stroke(hairlineColor, lineWidth: 0.5))
+                    .overlay(Capsule().stroke(hairlineColor, lineWidth: VoxtBorder.hairline))
             )
             .contentShape(Capsule())
         }
@@ -165,17 +174,17 @@ public struct KeyboardView: View {
         HStack(spacing: 6) {
             Image(systemName: "sparkles")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(theme.colors.textSecondary.color)
             Text(translating ? K("Translate") : K("Transcribe"))
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(theme.colors.textSecondary.color)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(
             Capsule()
                 .fill(pillTrackFill)
-                .overlay(Capsule().stroke(hairlineColor, lineWidth: 0.5))
+                .overlay(Capsule().stroke(hairlineColor, lineWidth: VoxtBorder.hairline))
         )
     }
 
@@ -230,21 +239,21 @@ public struct KeyboardView: View {
             }
             captionArea
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, VoxtSpacing.sp4)
     }
 
     private var heroOrb: some View {
         let activeChoosing = model.stage == .choosing
         return ZStack {
             Circle()
-                .stroke(Color.primary.opacity(scheme == .dark ? 0.13 : 0.08), lineWidth: 1)
+                .stroke(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
                 .frame(width: 102, height: 102)
             Circle()
-                .fill(Color.primary.opacity(scheme == .dark ? 0.16 : 0.10))
+                .fill(theme.colors.ink.opacity(theme.isDark ? 0.16 : 0.10).color)
                 .frame(width: 88, height: 88)
                 .scaleEffect(activeChoosing ? 1.12 + CGFloat(level) * 0.24 : 1)
                 .opacity(activeChoosing ? 1 : 0)
-                .animation(.easeOut(duration: 0.12), value: level)
+                .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: level)
             Circle()
                 .fill(heroGradient)
                 .overlay(
@@ -252,7 +261,7 @@ public struct KeyboardView: View {
                         .stroke(heroRimStroke, lineWidth: 0.75)
                 )
                 .shadow(
-                    color: .black.opacity(touching ? (scheme == .dark ? 0.28 : 0.14) : (scheme == .dark ? 0.48 : 0.24)),
+                    color: .black.opacity(touching ? (theme.isDark ? 0.28 : 0.14) : (theme.isDark ? 0.48 : 0.24)),
                     radius: touching ? 6 : 14,
                     x: 0,
                     y: touching ? 2 : 6
@@ -262,8 +271,8 @@ public struct KeyboardView: View {
                 .font(.system(size: 28, weight: .medium))
                 .foregroundStyle(heroForeground)
         }
-        .scaleEffect(touching ? 0.93 : 1.0)
-        .animation(.spring(response: 0.22, dampingFraction: 0.72), value: touching)
+        .scaleEffect(touching && !reduceMotion ? 0.93 : 1.0)
+        .animation(VoxtMotion.resolved(.spring(response: 0.22, dampingFraction: 0.72), reduceMotion: reduceMotion), value: touching)
         .frame(width: 108, height: 108)
         .contentShape(Circle())
         .gesture(
@@ -313,7 +322,7 @@ public struct KeyboardView: View {
                  ? K("Release to translate · slide left to transcribe")
                  : K("Release to transcribe · slide right to translate"))
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(theme.colors.textSecondary.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .frame(minHeight: 24)
@@ -327,12 +336,12 @@ public struct KeyboardView: View {
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
                 }
-                .foregroundStyle(Color.orange)
-                .padding(.horizontal, 12)
+                .foregroundStyle(theme.colors.warning.color)
+                .padding(.horizontal, VoxtSpacing.sp3)
                 .padding(.vertical, 5)
                 .background(
                     Capsule()
-                        .fill(Color.orange.opacity(scheme == .dark ? 0.16 : 0.11))
+                        .fill(theme.colors.warningSoft.color)
                 )
                 .frame(minHeight: 24)
                 if undo {
@@ -344,7 +353,7 @@ public struct KeyboardView: View {
         case .speak:
             Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(theme.colors.textSecondary.color)
                 .frame(minHeight: 24)
         }
     }
@@ -361,10 +370,10 @@ public struct KeyboardView: View {
                 Text(K("Undo"))
                     .font(.system(size: 12.5, weight: .medium))
             }
-            .foregroundStyle(Color.primary)
-            .padding(.horizontal, 12)
+            .foregroundStyle(theme.colors.textPrimary.color)
+            .padding(.horizontal, VoxtSpacing.sp3)
             .padding(.vertical, 5)
-            .background(Capsule().fill(pillTrackFill).overlay(Capsule().stroke(hairlineColor, lineWidth: 0.5)))
+            .background(Capsule().fill(pillTrackFill).overlay(Capsule().stroke(hairlineColor, lineWidth: VoxtBorder.hairline)))
             .frame(minHeight: 24)
         }
         .buttonStyle(.plain)
@@ -384,18 +393,18 @@ public struct KeyboardView: View {
                 } label: {
                     ZStack {
                         Capsule()
-                            .fill(Color.primary.opacity(scheme == .dark ? 0.12 : 0.08))
+                            .fill(theme.colors.ink.opacity(theme.isDark ? 0.12 : 0.08).color)
                             .frame(width: 174, height: 82)
-                            .scaleEffect(1 + CGFloat(level) * 0.08)
-                            .animation(.easeOut(duration: 0.12), value: level)
-                        monochromeCapsule(shadowRadius: 14, shadowY: 6, shadowOpacity: scheme == .dark ? 0.45 : 0.22)
+                            .scaleEffect(1 + (reduceMotion ? 0 : CGFloat(level) * 0.08))
+                            .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: level)
+                        monochromeCapsule(shadowRadius: 14, shadowY: 6, shadowOpacity: theme.isDark ? 0.45 : 0.22)
                         Waveform(levels: model.levels)
                             .foregroundStyle(heroForeground)
                             .frame(width: 124, height: 34)
                     }
                     .frame(width: 174, height: 82)
                 }
-                .buttonStyle(TactilePressStyle())
+                .buttonStyle(VoxtTactilePressStyle())
                 .accessibilityLabel(K("Finish"))
                 roundControl(symbol: "checkmark", prominent: true, label: K("Finish")) {
                     Haptics.release()
@@ -404,10 +413,10 @@ public struct KeyboardView: View {
             }
             Text(K("Tap to finish"))
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(theme.colors.textSecondary.color)
                 .frame(minHeight: 20)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, VoxtSpacing.sp4)
     }
 
     /// Processing: keeps the exact capsule geometry as recording so it never jumps.
@@ -423,7 +432,7 @@ public struct KeyboardView: View {
                     model.cancelProcessing()
                 } label: {
                     ZStack {
-                        monochromeCapsule(shadowRadius: 12, shadowY: 5, shadowOpacity: scheme == .dark ? 0.40 : 0.18)
+                        monochromeCapsule(shadowRadius: 12, shadowY: 5, shadowOpacity: theme.isDark ? 0.40 : 0.18)
                         HStack(spacing: 10) {
                             ProgressView()
                                 .tint(heroForeground)
@@ -438,7 +447,7 @@ public struct KeyboardView: View {
                     }
                     .frame(width: 174, height: 82)
                 }
-                .buttonStyle(TactilePressStyle())
+                .buttonStyle(VoxtTactilePressStyle())
                 .accessibilityLabel(K("Cancel"))
                 Color.clear
                     .frame(width: 48, height: 48)
@@ -446,10 +455,10 @@ public struct KeyboardView: View {
             }
             Text(K("Tap to cancel"))
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(theme.colors.textSecondary.color)
                 .frame(minHeight: 20)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, VoxtSpacing.sp4)
     }
 
     private func monochromeCapsule(shadowRadius: CGFloat, shadowY: CGFloat, shadowOpacity: Double) -> some View {
@@ -474,18 +483,18 @@ public struct KeyboardView: View {
             ZStack {
                 Circle()
                     .fill(pillTrackFill)
-                    .overlay(Circle().stroke(hairlineColor, lineWidth: 0.5))
+                    .overlay(Circle().stroke(hairlineColor, lineWidth: VoxtBorder.hairline))
                     .frame(width: 46, height: 46)
                 Image(systemName: "mic")
                     .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
             Text(K("Open Voxt once to keep voice input ready in any app."))
                 .font(.system(size: 13))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(theme.colors.textSecondary.color)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, VoxtSpacing.sp6)
             Button {
                 Haptics.press()
                 model.activateApp()
@@ -503,32 +512,32 @@ public struct KeyboardView: View {
                     Capsule()
                         .fill(heroGradient)
                         .overlay(Capsule().stroke(heroRimStroke, lineWidth: 0.75))
-                        .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.16), radius: 8, x: 0, y: 3)
+                        .shadow(color: .black.opacity(theme.isDark ? 0.35 : 0.16), radius: 8, x: 0, y: 3)
                 )
             }
-            .buttonStyle(TactilePressStyle())
+            .buttonStyle(VoxtTactilePressStyle())
         }
     }
 
     private var fullAccessStage: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: VoxtSpacing.sp2) {
             ZStack {
                 Circle()
-                    .fill(Color.orange.opacity(scheme == .dark ? 0.18 : 0.12))
+                    .fill(theme.colors.warningSoft.color)
                     .frame(width: 46, height: 46)
                 Image(systemName: "lock.fill")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(theme.colors.warning.color)
             }
             Text(K("Allow Full Access"))
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(theme.colors.textPrimary.color)
             Text(K("Settings → General → Keyboard → Keyboards → Voxt"))
                 .font(.system(size: 12.5))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(theme.colors.textSecondary.color)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, VoxtSpacing.sp6)
         }
     }
 
@@ -536,14 +545,14 @@ public struct KeyboardView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: prominent ? 17 : 15, weight: .semibold))
-                .foregroundStyle(prominent ? Color.primary : Color.secondary)
+                .foregroundStyle(prominent ? theme.colors.textPrimary.color : theme.colors.textSecondary.color)
                 .frame(width: 48, height: 48)
                 .background(
                     Circle()
                         .fill(prominent ? elevatedControlFill : softControlFill)
-                        .overlay(Circle().stroke(hairlineColor, lineWidth: 0.5))
+                        .overlay(Circle().stroke(hairlineColor, lineWidth: VoxtBorder.hairline))
                         .shadow(
-                            color: .black.opacity(prominent ? (scheme == .dark ? 0.32 : 0.11) : 0),
+                            color: .black.opacity(prominent ? (theme.isDark ? 0.32 : 0.11) : 0),
                             radius: 5,
                             x: 0,
                             y: 2
@@ -551,7 +560,7 @@ public struct KeyboardView: View {
                 )
                 .contentShape(Circle())
         }
-        .buttonStyle(TactilePressStyle())
+        .buttonStyle(VoxtTactilePressStyle())
         .accessibilityLabel(label)
     }
 
@@ -572,77 +581,70 @@ public struct KeyboardView: View {
     // MARK: Bottom utility dock
 
     private var dock: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: VoxtSpacing.sp2) {
             if showsNextKeyboard {
-                DockKey(prominent: false, scheme: scheme, action: nextKeyboard) {
+                DockKey(prominent: false, action: nextKeyboard) {
                     Image(systemName: "globe")
                         .font(.system(size: 17, weight: .medium))
                 }
                 .frame(width: 46)
                 .accessibilityLabel(K("Next keyboard"))
             }
-            DockKey(prominent: true, scheme: scheme, action: { model.type(" ") }) {
+            DockKey(prominent: true, action: { model.type(" ") }) {
                 Text(K("space"))
                     .font(.system(size: 15, weight: .medium))
             }
-            RepeatingDockKey(scheme: scheme, action: model.deleteBackward) {
+            RepeatingDockKey(action: model.deleteBackward) {
                 Image(systemName: "delete.left")
                     .font(.system(size: 17, weight: .medium))
             }
             .frame(width: 54)
             .accessibilityLabel(K("Delete"))
-            DockKey(prominent: false, scheme: scheme, action: { model.type("\n") }) {
+            DockKey(prominent: false, action: { model.type("\n") }) {
                 Text(K("Return"))
                     .font(.system(size: 15, weight: .medium))
             }
             .frame(width: 74)
         }
-        .frame(height: 44)
+        .frame(height: VoxtSpacing.touchTarget)
     }
 
-    // MARK: Styling tokens
+    // MARK: Styling tokens (backed by VoxtDesign)
 
     private var heroGradient: LinearGradient {
-        if scheme == .dark {
-            return LinearGradient(
-                colors: [Color(white: 0.98), Color(white: 0.89)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        return LinearGradient(
-            colors: [Color(white: 0.18), Color(white: 0.08)],
+        LinearGradient(
+            colors: [theme.colors.orbTop.color, theme.colors.orbBottom.color],
             startPoint: .top,
             endPoint: .bottom
         )
     }
 
     private var heroForeground: Color {
-        scheme == .dark ? Color(white: 0.09) : Color.white
+        theme.colors.onInk.color
     }
 
     private var heroRimStroke: Color {
-        scheme == .dark ? Color.white.opacity(0.6) : Color.white.opacity(0.16)
+        theme.colors.orbRim.color
     }
 
     private var pillTrackFill: Color {
-        scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+        theme.colors.pillTrack.color
     }
 
     private var pillThumbFill: Color {
-        scheme == .dark ? Color(white: 0.28) : Color.white
+        theme.colors.pillThumb.color
     }
 
     private var softControlFill: Color {
-        scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.065)
+        theme.colors.keySurface.color
     }
 
     private var elevatedControlFill: Color {
-        scheme == .dark ? Color.white.opacity(0.20) : Color.white.opacity(0.95)
+        theme.colors.keyProminent.color
     }
 
     private var hairlineColor: Color {
-        scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+        theme.colors.chromeHairline.color
     }
 
     private var level: Float {
@@ -673,13 +675,18 @@ public struct KeyboardView: View {
 /// Subtle breathing live recording indicator dot.
 private struct RecordingDot: View {
     @State private var pulsing = false
+    @Environment(\.voxtTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Circle()
-            .fill(Color(red: 0.94, green: 0.25, blue: 0.23))
+            .fill(theme.colors.record.color)
             .frame(width: 7, height: 7)
-            .opacity(pulsing ? 0.35 : 1)
-            .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulsing)
+            .opacity(pulsing && !reduceMotion ? 0.35 : 1)
+            .animation(
+                VoxtMotion.resolved(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), reduceMotion: reduceMotion),
+                value: pulsing
+            )
             .onAppear { pulsing = true }
     }
 }
@@ -706,20 +713,21 @@ struct Waveform: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
-        .animation(.easeOut(duration: 0.11), value: levels)
+        .animation(VoxtMotion.level, value: levels)
     }
 }
 
 /// The time since a date, as m:ss, every second.
 struct Elapsed: View {
     var since: Date?
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let seconds = max(0, Int(context.date.timeIntervalSince(since ?? context.date)))
             Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
                 .font(.system(size: 13, weight: .medium).monospacedDigit())
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(theme.colors.textSecondary.color)
         }
     }
 }
@@ -727,9 +735,9 @@ struct Elapsed: View {
 /// A soft rounded dock key.
 struct DockKey<Label: View>: View {
     var prominent: Bool
-    var scheme: ColorScheme
     var action: () -> Void
     @ViewBuilder var label: () -> Label
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         Button {
@@ -737,31 +745,32 @@ struct DockKey<Label: View>: View {
             action()
         } label: {
             label()
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(theme.colors.textPrimary.color)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(DockKeySurface(prominent: prominent, scheme: scheme))
+                .background(DockKeySurface(prominent: prominent))
         }
-        .buttonStyle(TactilePressStyle())
+        .buttonStyle(VoxtTactilePressStyle())
     }
 }
 
 /// The delete key: once on touch, then repeating while held.
 struct RepeatingDockKey<Label: View>: View {
-    var scheme: ColorScheme
     var action: () -> Void
     @ViewBuilder var label: () -> Label
     @State private var repeating: Task<Void, Never>?
     @GestureState private var pressing = false
+    @Environment(\.voxtTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let pressed = repeating != nil
         label()
-            .foregroundStyle(Color.primary)
+            .foregroundStyle(theme.colors.textPrimary.color)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(DockKeySurface(prominent: false, scheme: scheme, pressed: pressed))
-            .scaleEffect(pressed ? 0.96 : 1)
-            .animation(.easeOut(duration: 0.12), value: pressed)
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(DockKeySurface(prominent: false, pressed: pressed))
+            .scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
+            .animation(VoxtMotion.resolved(VoxtMotion.press, reduceMotion: reduceMotion), value: pressed)
+            .contentShape(RoundedRectangle(cornerRadius: VoxtRadius.key, style: .continuous))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .updating($pressing) { _, state, _ in
@@ -803,18 +812,18 @@ struct RepeatingDockKey<Label: View>: View {
 
 struct DockKeySurface: View {
     var prominent: Bool
-    var scheme: ColorScheme
     var pressed = false
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
+        RoundedRectangle(cornerRadius: VoxtRadius.key, style: .continuous)
             .fill(fill)
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: VoxtRadius.key, style: .continuous)
+                    .stroke(theme.colors.chromeHairline.color, lineWidth: VoxtBorder.hairline)
             )
             .shadow(
-                color: .black.opacity(prominent ? (scheme == .dark ? 0.28 : 0.08) : 0),
+                color: .black.opacity(prominent ? (theme.isDark ? 0.28 : 0.08) : 0),
                 radius: 2,
                 x: 0,
                 y: 1
@@ -822,26 +831,13 @@ struct DockKeySurface: View {
     }
 
     private var fill: Color {
-        switch (scheme, prominent, pressed) {
-        case (.dark, true, false): return Color.white.opacity(0.16)
-        case (.dark, true, true): return Color.white.opacity(0.26)
-        case (.dark, false, false): return Color.white.opacity(0.09)
-        case (.dark, false, true): return Color.white.opacity(0.19)
-        case (_, true, false): return Color.white.opacity(0.92)
-        case (_, true, true): return Color.white.opacity(0.68)
-        case (_, false, false): return Color.black.opacity(0.065)
-        case (_, false, true): return Color.black.opacity(0.14)
+        if !pressed {
+            return prominent ? theme.colors.keyProminent.color : theme.colors.keySurface.color
         }
-    }
-}
-
-/// Subtle tactile scale and dim on press.
-struct TactilePressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        if theme.isDark {
+            return prominent ? Color.white.opacity(0.26) : Color.white.opacity(0.19)
+        }
+        return prominent ? theme.colors.keyProminent.opacity(0.74).color : theme.colors.controlPressed.color
     }
 }
 
