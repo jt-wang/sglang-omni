@@ -120,7 +120,10 @@
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. 点“关闭”即可结束。如果 iOS 关掉了 Voxt（重启手机或你手动关闭），再打开一次 Voxt 即可。";
 "Ready when Voxt opens" = "打开 Voxt 时就绪";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "关闭后：第一次点键盘上的麦克风时，会打开 Voxt 来开启麦克风。";
-"Setup model" = "配置模型";
+"Speak naturally" = "自然开口说";
+"Add API key" = "添加 API 密钥";
+"Set up" = "去设置";
+"Tap to speak" = "点按开始说话";
 "Latest" = "最近";
 "Copied" = "已复制";
 "Done" = "完成";
@@ -133,3 +136,13 @@
 "Saved" = "已保存";
 "Turns your voice into text" = "把你说的话转成文字";
 "Cleans up, translates, and rewrites text" = "整理、翻译和改写文字";
+"Search history" = "搜索历史";
+"No matching history." = "没有匹配的历史记录。";
+"All" = "全部";
+"Search settings" = "搜索设置";
+"Speak in any app" = "在任意 App 里随时说话";
+"Languages & dictionary" = "语言与词典";
+"Desktop sync" = "桌面端同步";
+"Sync now" = "立即同步";
+"Syncing…" = "正在同步…";
+"No matching settings." = "没有匹配的设置项。";

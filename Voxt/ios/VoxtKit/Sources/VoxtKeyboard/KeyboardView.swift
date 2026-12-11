@@ -27,6 +27,7 @@ public struct KeyboardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var stageNamespace
     @State private var touching = false
+    @State private var inviteBreath = false
     @GestureState private var orbPressing = false
     @State private var dragBase: DictationFeature = .transcribe
 
@@ -149,10 +150,11 @@ public struct KeyboardView: View {
 
                 default:
                     let active = model.stage == .choosing ? model.choice : model.preferredChoice
+                    // Crisp, icon-free text segments keep the top bar airy and effortless to scan.
                     VoxtSegmentedControl(
                         options: [
-                            VoxtSegmentOption(.transcribe, title: K("Transcribe"), symbol: "waveform"),
-                            VoxtSegmentOption(.translate, title: K("Translate"), symbol: "character.bubble"),
+                            VoxtSegmentOption(.transcribe, title: K("Transcribe")),
+                            VoxtSegmentOption(.translate, title: K("Translate")),
                         ],
                         selection: Binding(
                             get: { active },
@@ -242,23 +244,33 @@ public struct KeyboardView: View {
     private var heroOrb: some View {
         let activeChoosing = model.stage == .choosing
         return ZStack {
+            // Subtle breathing halo gently invites the thumb without visual noise.
             Circle()
-                .fill(theme.colors.orbHalo.color)
-                .frame(width: 88, height: 88)
-                .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : 1)
-                .opacity(activeChoosing ? 1 : 0)
-                .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: level)
+                .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
+                .frame(width: 98, height: 98)
+                .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : (inviteBreath && !reduceMotion ? 1.07 : 0.99))
+                .opacity(activeChoosing ? 0.9 : (inviteBreath && !reduceMotion ? 0.35 : 0.72))
+                .animation(
+                    activeChoosing
+                        ? VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion)
+                        : VoxtMotion.resolved(.easeInOut(duration: 2.6).repeatForever(autoreverses: true), reduceMotion: reduceMotion),
+                    value: activeChoosing ? Double(level) : (inviteBreath ? 1.0 : 0.0)
+                )
 
             Image(systemName: "mic.fill")
                 .font(.system(size: 27, weight: .semibold))
                 .foregroundStyle(theme.colors.onInk.color)
-                .frame(width: 84, height: 84)
+                .frame(width: 82, height: 82)
                 .voxtGlass(.regular, tint: theme.colors.ink.color, interactive: true, in: Circle())
                 .shadow(
-                    color: .black.opacity(touching ? (theme.isDark ? 0.26 : 0.14) : (theme.isDark ? 0.44 : 0.20)),
+                    color: .black.opacity(touching ? (theme.isDark ? 0.24 : 0.12) : (theme.isDark ? 0.38 : 0.16)),
                     radius: touching ? 6 : 12,
                     y: touching ? 2 : 5
                 )
+        }
+        .onAppear {
+            guard !reduceMotion else { return }
+            inviteBreath = true
         }
         .scaleEffect(touching && !reduceMotion ? 0.93 : 1.0)
         .animation(VoxtMotion.resolved(.spring(response: 0.22, dampingFraction: 0.72), reduceMotion: reduceMotion), value: touching)
@@ -512,6 +524,7 @@ public struct KeyboardView: View {
 
     private var dock: some View {
         let returnLabel = returnKeyTitle ?? K("Return")
+        let keyHeight: CGFloat = 42
         return VoxtGlassContainer(spacing: 8) {
             HStack(spacing: 6) {
                 if showsNextKeyboard {
@@ -521,43 +534,44 @@ public struct KeyboardView: View {
                             accessibilityLabel: K("Next keyboard"),
                             makeButton: makeNextKeyboardButton
                         )
-                        .frame(width: 48, height: 46)
+                        .frame(width: 46, height: keyHeight)
                     } else {
-                        VoxtDockKey(style: .standard, width: 48, height: 46, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
+                        VoxtDockKey(style: .standard, width: 46, height: keyHeight, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
                             Image(systemName: "globe")
-                                .font(.system(size: 17, weight: .medium))
+                                .font(.system(size: 16.5, weight: .medium))
                         }
                     }
                     #else
-                    VoxtDockKey(style: .standard, width: 48, height: 46, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
+                    VoxtDockKey(style: .standard, width: 46, height: keyHeight, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
                         Image(systemName: "globe")
-                            .font(.system(size: 17, weight: .medium))
+                            .font(.system(size: 16.5, weight: .medium))
                     }
                     #endif
                 }
 
-                VoxtDockKey(style: .prominent, height: 46, accessibilityLabel: K("space"), action: { model.type(" ") }) {
+                VoxtDockKey(style: .standard, height: keyHeight, accessibilityLabel: K("space"), action: { model.type(" ") }) {
                     Text(K("space"))
-                        .font(.system(size: 14.5, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
 
-                VoxtRepeatingDockKey(width: 54, height: 46, accessibilityLabel: K("Delete"), action: model.deleteBackward)
+                VoxtRepeatingDockKey(width: 52, height: keyHeight, accessibilityLabel: K("Delete"), action: model.deleteBackward)
 
                 VoxtDockKey(
                     style: returnKeyProminent ? .ink : .standard,
-                    width: 78,
-                    height: 46,
+                    width: 74,
+                    height: keyHeight,
                     accessibilityLabel: returnLabel,
                     action: { model.type("\n") }
                 ) {
                     Text(returnLabel)
-                        .font(.system(size: 14.5, weight: returnKeyProminent ? .semibold : .medium))
+                        .font(.system(size: 14, weight: returnKeyProminent ? .semibold : .medium))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
             }
         }
-        .frame(height: 46)
+        .frame(height: keyHeight)
     }
 
     private var level: Float {

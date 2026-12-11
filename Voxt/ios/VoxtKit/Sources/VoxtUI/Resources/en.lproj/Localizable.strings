@@ -120,7 +120,10 @@
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.";
 "Ready when Voxt opens" = "Ready when Voxt opens";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt.";
-"Setup model" = "Setup model";
+"Speak naturally" = "Speak naturally";
+"Add API key" = "Add API key";
+"Set up" = "Set up";
+"Tap to speak" = "Tap to speak";
 "Latest" = "Latest";
 "Copied" = "Copied";
 "Done" = "Done";
@@ -133,3 +136,13 @@
 "Saved" = "Saved";
 "Turns your voice into text" = "Turns your voice into text";
 "Cleans up, translates, and rewrites text" = "Cleans up, translates, and rewrites text";
+"Search history" = "Search history";
+"No matching history." = "No matching history.";
+"All" = "All";
+"Search settings" = "Search settings";
+"Speak in any app" = "Speak in any app";
+"Languages & dictionary" = "Languages & dictionary";
+"Desktop sync" = "Desktop sync";
+"Sync now" = "Sync now";
+"Syncing…" = "Syncing…";
+"No matching settings." = "No matching settings.";

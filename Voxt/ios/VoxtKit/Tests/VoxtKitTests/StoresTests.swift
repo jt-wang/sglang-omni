@@ -202,4 +202,33 @@ import Testing
                 && req.model == "qwen3-asr-flash-realtime" && req.key == "sk-aliyun"
                 && req.appID == "app-1" && req.language == "zh")
     }
+
+    @Test func syncSnapshotTransfersDictionarySnippetsAndPreferencesWithoutTouchingLocalConfig() throws {
+        var desktop = AppSettings()
+        desktop.dictionary.notes = "Synced notes"
+        desktop.dictionary.terms = [Term(term: "Voxt", aliases: ["fox"])]
+        desktop.snippets = [Snippet(trigger: "sig", text: "Best, Team")]
+        desktop.translate.targetLanguage = "ja"
+        desktop.languageModel.preset = "custom"
+        desktop.languageModel.baseURL = "http://desktop-only/v1"
+
+        let snapshot = VoxtSyncSnapshot.capture(from: desktop)
+        let data = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(VoxtSyncSnapshot.self, from: data)
+
+        var phone = AppSettings()
+        phone.languageModel.preset = "openai"
+        phone.languageModel.baseURL = "https://api.openai.com/v1"
+        phone.keyboard.ready = true
+        decoded.apply(to: &phone)
+
+        #expect(phone.dictionary.notes == "Synced notes")
+        #expect(phone.dictionary.terms == [Term(term: "Voxt", aliases: ["fox"])])
+        #expect(phone.snippets == [Snippet(trigger: "sig", text: "Best, Team")])
+        #expect(phone.translate.targetLanguage == "ja")
+        // Local device settings remain isolated from desktop sync.
+        #expect(phone.languageModel.preset == "openai")
+        #expect(phone.languageModel.baseURL == "https://api.openai.com/v1")
+        #expect(phone.keyboard.ready == true)
+    }
 }

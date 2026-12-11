@@ -26,6 +26,9 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var presets: [Preset] = []
     @Published public private(set) var speechPresets: [SpeechPreset] = []
     @Published public private(set) var languages: [Language] = []
+    /// Optional desktop sync backend (dictionary, snippets, preferences). Nil when standalone.
+    public let syncProvider: SettingsSyncProvider?
+    @Published public private(set) var syncStatus: VoxtSyncStatus = .localOnly
     @Published public private(set) var history: [HistoryEntry] = []
     /// Takes whose text has not been delivered.
     @Published public private(set) var unsent: [Take] = []
@@ -48,11 +51,14 @@ public final class AppModel: ObservableObject {
 
     public init(core: CoreService, keys: KeyStore, recorder: AudioRecorder & MicrophoneHolder, directory: URL,
                 saveDelay: Duration = .milliseconds(500), channel: DictationChannel? = nil,
+                syncProvider: SettingsSyncProvider? = nil,
                 microphoneAllowed: @escaping @Sendable () async -> Bool) {
         self.saveDelay = saveDelay
         self.core = core
         self.keys = keys
         self.channel = channel
+        self.syncProvider = syncProvider
+        self.syncStatus = syncProvider == nil ? .localOnly : .idle(lastSynced: nil)
         settingsStore = SettingsStore(directory: directory)
         historyStore = HistoryStore(directory: directory)
         takes = TakeStore(directory: directory.appendingPathComponent("Takes", isDirectory: true))
@@ -215,6 +221,32 @@ public final class AppModel: ObservableObject {
     /// True while the background keyboard dictation host is holding the microphone.
     var keyboardActive: Bool {
         dictation?.active == true
+    }
+
+    /// Exports syncable dictionary, snippets, and preferences for desktop sync.
+    public func makeSyncSnapshot(scopes: Set<VoxtSyncScope> = Set(VoxtSyncScope.allCases)) -> VoxtSyncSnapshot {
+        VoxtSyncSnapshot.capture(from: settings, scopes: scopes)
+    }
+
+    /// Applies an incoming desktop sync snapshot while preserving local API keys and device state.
+    public func applySyncSnapshot(_ snapshot: VoxtSyncSnapshot) {
+        snapshot.apply(to: &settings)
+        saveNow()
+    }
+
+    /// Runs a bidirectional pull/push cycle when a `SettingsSyncProvider` is attached.
+    public func syncWithDesktop() async {
+        guard let provider = syncProvider else { return }
+        syncStatus = .syncing
+        do {
+            if let incoming = try await provider.pullSnapshot() {
+                applySyncSnapshot(incoming)
+            }
+            try await provider.pushSnapshot(makeSyncSnapshot(scopes: provider.supportedScopes))
+            syncStatus = .idle(lastSynced: Date())
+        } catch {
+            syncStatus = .failed(error.localizedDescription)
+        }
     }
 
     /// Locale for SwiftUI's environment, matching settings.general.language.
