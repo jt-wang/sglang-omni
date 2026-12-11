@@ -91,8 +91,8 @@ struct SettingsView: View {
                             VoxtSettingRow(
                                 title: L("Voxt keyboard"),
                                 subtitle: L("Speak in any app"),
-                                value: model.keyboardActive ? L("Ready") : (model.settings.keyboard.ready ? L("Auto") : L("Off")),
-                                statusActive: model.keyboardActive
+                                value: model.keyboardActive ? L("Ready") : L("Guide"),
+                                statusActive: model.keyboardActive ? true : nil
                             )
                         }
                         .accessibilityIdentifier("settings.keyboard")

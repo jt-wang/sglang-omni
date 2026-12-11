@@ -257,7 +257,7 @@ public struct KeyboardView: View {
             // Subtle breathing halo gently invites the thumb without visual noise.
             Circle()
                 .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
-                .frame(width: 98, height: 98)
+                .frame(width: 90, height: 90)
                 .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : (inviteBreath && !reduceMotion ? 1.07 : 0.99))
                 .opacity(activeChoosing ? 0.9 : (inviteBreath && !reduceMotion ? 0.35 : 0.72))
                 .animation(
@@ -268,9 +268,9 @@ public struct KeyboardView: View {
                 )
 
             Image(systemName: "mic.fill")
-                .font(.system(size: 27, weight: .semibold))
+                .font(.system(size: 25, weight: .semibold))
                 .foregroundStyle(theme.colors.onInk.color)
-                .frame(width: 82, height: 82)
+                .frame(width: 74, height: 74)
                 .voxtGlass(.regular, tint: theme.colors.ink.color, interactive: true, in: Circle())
                 .shadow(
                     color: .black.opacity(touching ? (theme.isDark ? 0.24 : 0.12) : (theme.isDark ? 0.38 : 0.16)),
@@ -461,21 +461,16 @@ public struct KeyboardView: View {
 
     private var offStage: some View {
         VStack(spacing: 10) {
+            // Outlined mic in the exact thumb position signals "tap once to wake Voxt" without a wall of text.
             Button {
                 VoxtHaptics.mediumImpact()
                 model.activateApp()
             } label: {
-                ZStack {
-                    Circle()
-                        .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
-                        .frame(width: 96, height: 96)
-                        .opacity(0.65)
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(theme.colors.onInk.color)
-                        .frame(width: 80, height: 80)
-                        .voxtGlass(.regular, tint: theme.colors.ink.color, interactive: true, in: Circle())
-                }
+                Image(systemName: "mic")
+                    .font(.system(size: 25, weight: .medium))
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .frame(width: 74, height: 74)
+                    .voxtGlass(.regular, interactive: true, in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(K("Open Voxt"))

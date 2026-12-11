@@ -1,22 +1,16 @@
 import SwiftUI
 import VoxtDesign
 import VoxtKit
-#if os(iOS)
-import UIKit
-#endif
 
-/// The companion app's home screen: fastest path to the keyboard Wow Moment,
-/// plus effortless in-app voice notes once you're up and running.
+/// The Voice screen: clean, single-hand monochrome + Liquid Glass voice workspace
+/// built strictly around Voxt's core capabilities (Transcribe, Translate, Rewrite).
 ///
-/// Reduction principles:
-/// - No 3-tab wall at the top: `Translate` and `Rewrite` live quietly in the
-///   top-right mode menu (and as post-result handoffs), keeping launch calm.
-/// - No API-key nag before the first Wow Moment: on-device Apple speech works
-///   out of the box immediately; AI cleanup & models wait in Settings.
-/// - First run focuses on ONE clear job: enable the Voxt keyboard, then try it
-///   right here in the live scratchpad (or tap the floating mic orb directly).
-/// - Once the keyboard is active, the setup card disappears and leaves a pure,
-///   airy voice-note workspace + live keyboard status.
+/// Layout:
+/// - Pure top bar (only `Cancel` when busy — zero toolbar clutter, zero double glass).
+/// - Calm middle workspace: idle prompt or latest transcript in Transcribe;
+///   source text box in Translate/Rewrite; crisp result card when done.
+/// - Unified bottom thumb zone: compact native mode switcher + balanced Liquid Glass
+///   mic pill that morphs smoothly into a live waveform bar while recording.
 struct VoiceView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var session: VoiceSession
@@ -24,9 +18,6 @@ struct VoiceView: View {
     var onOpenSettings: () -> Void = {}
 
     @FocusState private var editing: Bool
-    @FocusState private var tryingKeyboard: Bool
-    @State private var scratchpad = ""
-    @State private var invitePulse = false
     @Namespace private var stageNamespace
     @Environment(\.voxtTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
@@ -59,19 +50,17 @@ struct VoiceView: View {
                         VoxtNotice(tone: .error, message: problem.message, messageIdentifier: "voice.status")
                     }
 
-                    if shouldShowHomeStage {
-                        homeStage
+                    if shouldShowIdleCanvas {
+                        idleCanvas
                     }
                 }
                 .padding(.horizontal, VoxtSpacing.gutter)
-                .padding(.top, VoxtSpacing.sp3)
-                .padding(.bottom, tryingKeyboard ? VoxtSpacing.sp6 : 168)
+                .padding(.top, VoxtSpacing.sp4)
+                .padding(.bottom, 176)
             }
             .scrollDismissesKeyboard(.interactively)
 
-            if !tryingKeyboard || session.isBusy {
-                floatingVoiceStage
-            }
+            floatingVoiceStage
         }
         .background(theme.colors.canvas.color.ignoresSafeArea())
         .navigationTitle("Voxt")
@@ -79,40 +68,10 @@ struct VoiceView: View {
         .toolbar {
             if session.isBusy {
                 Button(L("Cancel"), role: .cancel) { session.cancel() }
-            } else if tryingKeyboard {
-                Button(L("Done")) { tryingKeyboard = false }
-            } else {
-                Menu {
-                    ForEach(Feature.allCases) { item in
-                        Button {
-                            VoxtHaptics.selection()
-                            session.feature = item
-                            model.settings.lastFeature = item
-                            session.clearConversation()
-                        } label: {
-                            if session.feature == item {
-                                Label(item.label, systemImage: "checkmark")
-                            } else {
-                                Text(item.label)
-                            }
-                        }
-                    }
-                } label: {
-                    VoxtActionChip(
-                        session.feature.label,
-                        trailingSymbol: "chevron.down",
-                        style: .glass
-                    )
-                }
-                .accessibilityIdentifier("voice.feature")
             }
         }
         .onAppear {
             model.refreshKeyboardInstallation()
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
-                invitePulse = true
-            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -121,153 +80,53 @@ struct VoiceView: View {
         }
     }
 
-    // MARK: - Companion Home Stage (Default Transcribe)
+    // MARK: - Calm Idle Canvas (Transcribe at rest)
 
-    private var shouldShowHomeStage: Bool {
+    private var shouldShowIdleCanvas: Bool {
         session.feature == .transcribe && session.state == .idle && session.result.isEmpty
     }
 
-    private var homeStage: some View {
-        VStack(alignment: .leading, spacing: VoxtSpacing.sp5) {
-            if !model.keyboardActive {
-                keyboardOnboardingCard
-            } else {
-                keyboardReadyHeader
-            }
-
-            keyboardPlaygroundCard
-
-            if let latest = model.history.first, scratchpad.isEmpty {
-                latestTranscriptCard(latest)
-            }
-        }
-        .padding(.top, VoxtSpacing.sp2)
-    }
-
-    /// First-run focus: one obvious next step to get the Voxt keyboard working in any app.
-    private var keyboardOnboardingCard: some View {
-        VStack(alignment: .leading, spacing: VoxtSpacing.sp4) {
-            Text(L("Speak in any app"))
-                .font(.system(size: 26, weight: .semibold))
-                .tracking(-0.45)
-                .foregroundStyle(theme.colors.textPrimary.color)
-
-            VoxtCard(surface: .filled, padding: VoxtSpacing.sp4) {
-                VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
-                    if model.isKeyboardAddedInSystem {
-                        VStack(alignment: .leading, spacing: VoxtSpacing.sp1) {
-                            Text(L("Voxt keyboard"))
-                                .voxtText(.cardTitle)
-                                .foregroundStyle(theme.colors.textPrimary.color)
-                            Text(L("Keeps voice input ready in every app."))
-                                .voxtText(.footnote)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                        }
-
-                        Button {
-                            VoxtHaptics.mediumImpact()
-                            Task { await model.activateKeyboardNow() }
-                        } label: {
-                            Text(L("Activate keyboard"))
-                        }
-                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
-                    } else {
-                        VStack(alignment: .leading, spacing: VoxtSpacing.sp1) {
-                            Text(L("Enable Voxt keyboard"))
-                                .voxtText(.cardTitle)
-                                .foregroundStyle(theme.colors.textPrimary.color)
-                            Text(L("Add Voxt in Keyboards and allow Full Access."))
-                                .voxtText(.footnote)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                        }
-
-                        #if os(iOS)
-                        Button {
-                            VoxtHaptics.lightImpact()
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                UIApplication.shared.open(url)
-                            }
-                        } label: {
-                            HStack(spacing: VoxtSpacing.sp2) {
-                                Text(L("Open Settings"))
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                            }
-                        }
-                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
-                        #endif
-
-                        NavigationLink {
-                            KeyboardSettings(model: model)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(L("How it works"))
-                                    .voxtText(.footnote)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.top, 2)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    /// Daily state once the keyboard is active: whisper-light one-line status.
-    private var keyboardReadyHeader: some View {
-        NavigationLink {
-            KeyboardSettings(model: model)
-        } label: {
-            HStack(spacing: VoxtSpacing.sp2) {
-                VoxtStatusDot(active: true)
-                Text(L("Voxt keyboard is ready"))
-                    .voxtText(.footnote)
+    private var idleCanvas: some View {
+        VStack(spacing: VoxtSpacing.sp5) {
+            VStack(spacing: VoxtSpacing.sp2) {
+                Text(L("Speak naturally"))
+                    .font(.system(size: 25, weight: .semibold))
+                    .tracking(-0.4)
                     .foregroundStyle(theme.colors.textPrimary.color)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(theme.colors.textMuted.color)
+                    .multilineTextAlignment(.center)
+
+                Text(L("Speak, and Voxt writes it down, cleaned up by your language model."))
+                    .voxtText(.callout)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 276)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, VoxtSpacing.sp4)
-            .padding(.vertical, 12)
-            .background(
-                RoundedRectangle(cornerRadius: VoxtRadius.card, style: .continuous)
-                    .fill(theme.colors.elevatedCard.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: VoxtRadius.card, style: .continuous)
-                    .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-            )
-        }
-        .buttonStyle(.plain)
-    }
+            .frame(maxWidth: .infinity)
+            .padding(.top, VoxtSpacing.sp6)
 
-    /// Live scratchpad so users can switch to Voxt keyboard and hit the Wow Moment right here.
-    private var keyboardPlaygroundCard: some View {
-        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
-            VoxtTextArea(
-                text: $scratchpad,
-                placeholder: L("Tap here to try Voxt keyboard…"),
-                isFocused: tryingKeyboard,
-                minHeight: tryingKeyboard ? 124 : 96
-            )
-            .focused($tryingKeyboard)
-
-            if !scratchpad.isEmpty {
-                HStack(spacing: VoxtSpacing.sp2) {
-                    VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
-                        Clipboard.copy(scratchpad)
+            if let latest = model.history.first {
+                latestTranscriptCard(latest)
+            } else if !model.isKeyboardAddedInSystem && !model.keyboardActive {
+                NavigationLink {
+                    KeyboardSettings(model: model)
+                } label: {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        Text(L("Set up Voxt keyboard"))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(theme.colors.textMuted.color)
                     }
-                    Button(L("Clear")) {
-                        scratchpad = ""
-                    }
-                    .buttonStyle(.voxt(.ghost, size: .compact))
-                    Spacer(minLength: 0)
+                    .padding(.horizontal, VoxtSpacing.sp4)
+                    .padding(.vertical, 10)
+                    .background(
+                        Capsule()
+                            .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+                    )
                 }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -308,7 +167,7 @@ struct VoiceView: View {
         }
     }
 
-    // MARK: - Translate / Rewrite Composer (On-Demand)
+    // MARK: - Translate / Rewrite Composer
 
     private var composerSection: some View {
         VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
@@ -409,7 +268,7 @@ struct VoiceView: View {
         }
     }
 
-    // MARK: - Floating Liquid Glass Voice Note Stage
+    // MARK: - Unified Bottom Thumb Zone (Mode Switcher + Liquid Glass Voice Control)
 
     @ViewBuilder
     private var floatingVoiceStage: some View {
@@ -439,13 +298,26 @@ struct VoiceView: View {
                 .padding(.horizontal, VoxtSpacing.gutter)
                 .padding(.vertical, VoxtSpacing.sp2)
             } else {
-                VStack(spacing: VoxtSpacing.sp2) {
+                VStack(spacing: VoxtSpacing.sp3) {
                     activeStatusPill
 
-                    VoxtGlassContainer(spacing: 18) {
+                    if !session.isBusy {
+                        Picker(L("Feature"), selection: $session.feature) {
+                            ForEach(Feature.allCases) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("voice.feature")
+                        .frame(maxWidth: 276)
+                        .onChange(of: session.feature) { _, feature in
+                            model.settings.lastFeature = feature
+                            session.clearConversation()
+                        }
+                    }
+
+                    VoxtGlassContainer(spacing: 14) {
                         switch session.state {
                         case .recording:
-                            HStack(spacing: VoxtSpacing.sp4) {
+                            HStack(spacing: VoxtSpacing.sp3) {
                                 VoxtIconButton(
                                     symbol: "xmark",
                                     style: .glass,
@@ -460,7 +332,7 @@ struct VoiceView: View {
                                 VoxtVoiceCaptureCapsule(
                                     mode: .recording(levels: session.levels, level: session.level),
                                     width: 196,
-                                    height: 74,
+                                    height: 60,
                                     accessibilityLabel: L("Stop recording")
                                 ) {
                                     VoxtHaptics.mediumImpact()
@@ -472,7 +344,7 @@ struct VoiceView: View {
                             }
 
                         case .starting, .recognizing, .composing:
-                            HStack(spacing: VoxtSpacing.sp4) {
+                            HStack(spacing: VoxtSpacing.sp3) {
                                 VoxtIconButton(
                                     symbol: "xmark",
                                     style: .glass,
@@ -487,7 +359,7 @@ struct VoiceView: View {
                                 VoxtVoiceCaptureCapsule(
                                     mode: .processing(label: processingShortLabel),
                                     width: 196,
-                                    height: 74,
+                                    height: 60,
                                     accessibilityLabel: L("Cancel")
                                 ) {
                                     session.cancel()
@@ -498,42 +370,47 @@ struct VoiceView: View {
                             }
 
                         case .idle, .done, .failed:
-                            ZStack {
-                                if !reduceMotion {
-                                    Circle()
-                                        .stroke(theme.colors.ink.color.opacity(invitePulse ? 0.04 : 0.14), lineWidth: 1)
-                                        .frame(width: invitePulse ? 104 : 90, height: invitePulse ? 104 : 90)
-                                        .allowsHitTesting(false)
+                            Button {
+                                editing = false
+                                VoxtHaptics.mediumImpact()
+                                Task { await session.start() }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "mic.fill")
+                                        .font(.system(size: 17, weight: .semibold))
+                                    Text(idleMicLabel)
+                                        .font(.system(size: 15, weight: .semibold))
                                 }
-                                VoxtMicOrb(
-                                    state: .idle,
-                                    style: .glassRing,
-                                    diameter: 82,
-                                    accessibilityLabel: L("Start recording")
-                                ) {
-                                    editing = false
-                                    tryingKeyboard = false
-                                    VoxtHaptics.mediumImpact()
-                                    Task { await session.start() }
-                                }
-                                .accessibilityIdentifier("voice.record")
+                                .foregroundStyle(theme.colors.onInk.color)
+                                .padding(.horizontal, 28)
+                                .frame(height: 56)
+                                .voxtGlass(.regular, tint: theme.colors.ink.color, interactive: true, in: Capsule())
+                                .shadow(
+                                    color: .black.opacity(theme.isDark ? 0.34 : 0.14),
+                                    radius: 12,
+                                    y: 5
+                                )
                             }
-                            .frame(width: 108, height: 108)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L("Start recording"))
+                            .accessibilityIdentifier("voice.record")
                         }
                     }
                     .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: session.state)
-
-                    if !session.isBusy {
-                        Text(session.feature == .transcribe ? L("Quick voice note") : L("Tap to speak"))
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, VoxtSpacing.gutter)
                 .padding(.top, VoxtSpacing.sp2)
-                .padding(.bottom, VoxtSpacing.sp3)
+                .padding(.bottom, VoxtSpacing.sp4)
             }
+        }
+    }
+
+    private var idleMicLabel: String {
+        switch session.feature {
+        case .transcribe: return L("Tap to speak")
+        case .translate: return L("Speak to translate")
+        case .rewrite: return L("Speak instruction")
         }
     }
 
