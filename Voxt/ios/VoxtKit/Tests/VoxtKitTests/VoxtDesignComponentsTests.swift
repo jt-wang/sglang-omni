@@ -44,6 +44,28 @@ import AppKit
         #expect(opt.symbol == "waveform")
     }
 
+    @Test func cancelGuardRequiresSecondTapWithinWindow() {
+        var guardState = VoxtCancelGuard(timeout: 3.5)
+        let t0 = Date(timeIntervalSince1970: 1000)
+
+        // First tap arms confirmation without canceling.
+        #expect(guardState.tap(at: t0) == .armed)
+        #expect(guardState.isArmed(at: t0.addingTimeInterval(1.0)))
+
+        // Second tap within timeout confirms and disarms.
+        #expect(guardState.tap(at: t0.addingTimeInterval(1.5)) == .confirmed)
+        #expect(!guardState.isArmed(at: t0.addingTimeInterval(1.6)))
+
+        // Tap after timeout expires re-arms instead of canceling accidentally.
+        #expect(guardState.tap(at: t0.addingTimeInterval(2.0)) == .armed)
+        #expect(!guardState.isArmed(at: t0.addingTimeInterval(6.0)))
+        #expect(guardState.tap(at: t0.addingTimeInterval(6.0)) == .armed)
+
+        // Explicit reset disarms cleanly.
+        guardState.reset()
+        #expect(!guardState.isArmed(at: t0.addingTimeInterval(6.1)))
+    }
+
     #if os(macOS)
     @MainActor
     private final class PreviewTextInput: TextInput {
@@ -90,6 +112,14 @@ import AppKit
         try writeSnapshot(KeyboardView(model: readyModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Send", returnKeyProminent: true), name: "kb-ready-dark.png", dark: true)
         try writeSnapshot(KeyboardView(model: offModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Return", returnKeyProminent: false), name: "kb-off-light.png", dark: false)
         try writeSnapshot(KeyboardView(model: offModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Return", returnKeyProminent: false), name: "kb-off-dark.png", dark: true)
+
+        let capsulePreview = VStack(spacing: 18) {
+            VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.15), width: 204, height: 54, accessibilityLabel: "Low") {}
+            VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.55), width: 204, height: 54, accessibilityLabel: "Mid") {}
+            VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.92), width: 204, height: 54, accessibilityLabel: "High") {}
+        }
+        try writeSnapshot(capsulePreview, name: "siri-wave-light.png", dark: false)
+        try writeSnapshot(capsulePreview, name: "siri-wave-dark.png", dark: true)
     }
     #endif
 }

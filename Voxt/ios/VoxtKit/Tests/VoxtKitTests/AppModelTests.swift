@@ -215,6 +215,45 @@ import VoxtBridge
         #expect(channel.language() == "en")
         #expect(L("App language") == "App language")
     }
+
+    @Test func appBuildInfoFormatsVersionAndBuildNumber() {
+        #expect(AppBuildInfo.format(shortVersion: "2.0.0", build: "35") == "2.0.0 (35)")
+        #expect(AppBuildInfo.format(shortVersion: "2.0.0", build: nil) == "2.0.0")
+        #expect(AppBuildInfo.format(shortVersion: "2.0.0", build: "") == "2.0.0")
+        #expect(AppBuildInfo.format(shortVersion: nil, build: "35") == "Build 35")
+        #expect(AppBuildInfo.format(shortVersion: nil, build: nil) == "—")
+    }
+
+    @Test func languageSearchMatchesEnglishChineseNativeAndCode() {
+        let ja = Language(code: "ja", name: "Japanese", chinese: "日语", native: "日本語")
+        let zh = Language(code: "zh", name: "Chinese", chinese: "中文", native: "中文")
+        #expect(LanguageSearch.matches(ja, query: ""))
+        #expect(LanguageSearch.matches(ja, query: "japan"))
+        #expect(LanguageSearch.matches(ja, query: "日语"))
+        #expect(LanguageSearch.matches(ja, query: "日本"))
+        #expect(LanguageSearch.matches(ja, query: "JA"))
+        #expect(!LanguageSearch.matches(ja, query: "中文"))
+        #expect(LanguageSearch.matches(zh, query: "zh"))
+        #expect(LanguageSearch.matches(zh, query: "中"))
+    }
+
+    @Test func historyTimeFormatShowsClearClockTimeAndDuration() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 15, minute: 30))!
+        let today = cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 9, minute: 5))!
+        let yesterday = cal.date(from: DateComponents(year: 2026, month: 12, day: 11, hour: 14, minute: 20))!
+        let earlier = cal.date(from: DateComponents(year: 2026, month: 10, day: 3, hour: 8, minute: 0))!
+
+        #expect(HistoryTimeFormat.timestamp(today, now: now, calendar: cal, chinese: true) == "09:05")
+        #expect(HistoryTimeFormat.timestamp(today, now: now, calendar: cal, chinese: false) == "09:05")
+        #expect(HistoryTimeFormat.timestamp(yesterday, now: now, calendar: cal, chinese: true) == "昨天 14:20")
+        #expect(HistoryTimeFormat.timestamp(yesterday, now: now, calendar: cal, chinese: false) == "Yesterday 14:20")
+        #expect(HistoryTimeFormat.timestamp(earlier, now: now, calendar: cal, chinese: true) == "10月3日 08:00")
+        #expect(HistoryTimeFormat.duration(12.4) == "12s")
+        #expect(HistoryTimeFormat.duration(80.0) == "1m 20s")
+        #expect(HistoryTimeFormat.duration(0.4) == "1s")
+    }
 }
 
 /// A Keychain without the app's entitlement (errSecMissingEntitlement)

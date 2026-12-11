@@ -43,7 +43,7 @@ struct HistoryView: View {
                                     HStack {
                                         VoxtBadge(take.feature.label)
                                         Spacer()
-                                        Text(take.date, style: .relative)
+                                        Text(HistoryTimeFormat.timestamp(take.date, chinese: showsChinese))
                                             .voxtText(.caption)
                                             .foregroundStyle(theme.colors.textSecondary.color)
                                     }
@@ -95,7 +95,7 @@ struct HistoryView: View {
                                         HStack {
                                             VoxtBadge(entry.feature.label)
                                             Spacer()
-                                            Text(entry.date, style: .relative)
+                                            Text(HistoryTimeFormat.rowSummary(date: entry.date, seconds: entry.seconds, chinese: showsChinese))
                                                 .voxtText(.caption)
                                                 .foregroundStyle(theme.colors.textSecondary.color)
                                         }
@@ -437,5 +437,59 @@ private final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlaye
             self?.isPlaying = false
             self?.audioPlayer = nil
         }
+    }
+}
+
+/// Static human-readable clock timestamps and recording durations (never ticking relative stopwatches).
+public enum HistoryTimeFormat {
+    public static func timestamp(
+        _ date: Date,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        chinese: Bool
+    ) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let hhmm = String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return hhmm
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return chinese ? "昨天 \(hhmm)" : "Yesterday \(hhmm)"
+        }
+        let nowYear = calendar.component(.year, from: now)
+        let month = comps.month ?? 1
+        let day = comps.day ?? 1
+        if (comps.year ?? nowYear) == nowYear {
+            if chinese {
+                return "\(month)月\(day)日 \(hhmm)"
+            }
+            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            let label = months[max(0, min(11, month - 1))]
+            return "\(label) \(day), \(hhmm)"
+        }
+        return String(format: "%04d/%02d/%02d", comps.year ?? nowYear, month, day)
+    }
+
+    public static func duration(_ seconds: TimeInterval) -> String {
+        let total = max(1, Int(seconds.rounded()))
+        if total < 60 {
+            return "\(total)s"
+        }
+        let mins = total / 60
+        let secs = total % 60
+        return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
+    }
+
+    public static func rowSummary(
+        date: Date,
+        seconds: TimeInterval,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        chinese: Bool
+    ) -> String {
+        let time = timestamp(date, now: now, calendar: calendar, chinese: chinese)
+        guard seconds >= 0.5 else { return time }
+        return "\(time) · \(duration(seconds))"
     }
 }

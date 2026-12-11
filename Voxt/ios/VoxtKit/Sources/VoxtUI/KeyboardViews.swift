@@ -41,6 +41,14 @@ struct KeyboardSettings: View {
                         Text(model.keyboardActive ? L("Voxt keyboard is ready") : L("Voxt keyboard"))
                             .voxtText(.cardTitle)
                             .foregroundStyle(theme.colors.textPrimary.color)
+                        Spacer()
+                        if model.keyboardActive {
+                            Button(L("Turn off")) {
+                                model.turnOffKeyboard()
+                            }
+                            .buttonStyle(.voxt(.subtle, size: .compact))
+                            .accessibilityIdentifier("keyboard.turnOff")
+                        }
                     }
                     Text(L("Speak in any app: the Voxt keyboard types what you say, cleaned up or translated by your language model, like the Voice screen."))
                         .voxtText(.footnote)

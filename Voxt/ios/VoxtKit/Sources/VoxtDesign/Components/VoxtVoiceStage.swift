@@ -115,8 +115,8 @@ public struct VoxtElapsedTimer: View {
     }
 }
 
-/// Silky 60/120 fps Siri-style monochrome silver-pearl fluid harmonic wave driven by
-/// `TimelineView(.animation)` and single-pass `Canvas` (zero SwiftUI layout thrashing).
+/// Silky 60/120 fps Apple sci-fi optical light-field wave driven by
+/// `TimelineView(.animation)` and single-pass `Canvas` (zero filled blobs or kinks).
 public struct VoxtSiriWave: View {
     public let level: Float
     public var foregroundColor: Color?
@@ -135,111 +135,116 @@ public struct VoxtSiriWave: View {
         let target = level.isFinite ? Double(min(max(level, 0), 1)) : 0
 
         TimelineView(.animation(paused: reduceMotion)) { timeline in
-            let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
-            let smooth = smoother.advance(target: target, time: t)
+            let t = reduceMotion ? 0.65 : timeline.date.timeIntervalSinceReferenceDate
+            let smooth = smoother.advance(target: target, time: reduceMotion ? 0 : t)
 
             Canvas { context, size in
-                guard size.width > 4, size.height > 4 else { return }
-                let midY = size.height / 2
-                let maxAmp = size.height * 0.44
-                let active = pow(smooth, 0.58)
-                // Keep a gentle living breath even during brief pauses between words.
-                let baseAmp = maxAmp * (0.14 + 0.86 * active)
-                let steps = 48
+                guard size.width > 8, size.height > 8 else { return }
+                let midY = size.height * 0.5
+                let maxAmp = size.height * 0.30
+                let active = pow(smooth, 0.55)
+                let amp = maxAmp * (0.12 + 0.88 * active)
+                let steps = 72
 
-                struct Ribbon {
+                // Layer 1: Subtle sci-fi luminous core aura behind the filaments (fits cleanly inside capsule).
+                let auraRadius = min(size.width * 0.42, size.height * 0.48)
+                let auraCenter = CGPoint(x: size.width * 0.5, y: midY)
+                let aura = Gradient(colors: [
+                    baseColor.opacity(0.14 + 0.16 * active),
+                    baseColor.opacity(0.04 + 0.05 * active),
+                    baseColor.opacity(0.0),
+                ])
+                context.fill(
+                    Path(ellipseIn: CGRect(
+                        x: auraCenter.x - auraRadius * 1.45,
+                        y: auraCenter.y - auraRadius,
+                        width: auraRadius * 2.9,
+                        height: auraRadius * 2.0
+                    )),
+                    with: .radialGradient(aura, center: auraCenter, startRadius: 1, endRadius: auraRadius)
+                )
+
+                // Layer 2: Precision optical horizon thread (always sleek during quiet pauses).
+                var axis = Path()
+                axis.move(to: CGPoint(x: 0, y: midY))
+                axis.addLine(to: CGPoint(x: size.width, y: midY))
+                let axisGrad = Gradient(colors: [
+                    baseColor.opacity(0.0),
+                    baseColor.opacity(0.24),
+                    baseColor.opacity(0.32),
+                    baseColor.opacity(0.24),
+                    baseColor.opacity(0.0),
+                ])
+                context.stroke(
+                    axis,
+                    with: .linearGradient(axisGrad, startPoint: CGPoint(x: 0, y: midY), endPoint: CGPoint(x: size.width, y: midY)),
+                    style: StrokeStyle(lineWidth: 0.7, lineCap: .round)
+                )
+
+                // Layer 3: 3 pure Gaussian-tapered harmonic light filaments with additive optical blending.
+                struct Filament {
                     let freq: Double
                     let speed: Double
                     let phase: Double
                     let scale: Double
-                    let opacity: Double
-                    let lineWidth: CGFloat
-                    let fill: Bool
+                    let coreOpacity: Double
+                    let glowOpacity: Double
+                    let coreWidth: CGFloat
+                    let glowWidth: CGFloat
                 }
 
-                // 4 layered silver-pearl harmonic ribbons (pure monochrome glass depth).
-                let ribbons: [Ribbon] = [
-                    Ribbon(freq: 1.85, speed: 3.1, phase: 0.0, scale: 0.72, opacity: 0.22, lineWidth: 1.5, fill: true),
-                    Ribbon(freq: 2.60, speed: -4.2, phase: 1.3, scale: 0.88, opacity: 0.36, lineWidth: 1.8, fill: true),
-                    Ribbon(freq: 3.35, speed: 5.4, phase: 2.5, scale: 1.00, opacity: 0.62, lineWidth: 2.2, fill: false),
-                    Ribbon(freq: 2.15, speed: 4.0, phase: 4.1, scale: 0.94, opacity: 0.94, lineWidth: 2.4, fill: false),
+                let filaments: [Filament] = [
+                    Filament(freq: 1.5, speed: 2.6, phase: 0.0, scale: 0.76, coreOpacity: 0.48, glowOpacity: 0.16, coreWidth: 1.1, glowWidth: 5.5),
+                    Filament(freq: 2.2, speed: -3.4, phase: 2.1, scale: 0.92, coreOpacity: 0.74, glowOpacity: 0.22, coreWidth: 1.35, glowWidth: 6.0),
+                    Filament(freq: 1.85, speed: 3.9, phase: 4.2, scale: 1.00, coreOpacity: 0.96, glowOpacity: 0.28, coreWidth: 1.55, glowWidth: 6.5),
                 ]
 
-                for ribbon in ribbons {
-                    var path = Path()
-                    if ribbon.fill {
-                        // Symmetrical closed fluid ribbon (upper + mirrored lower envelope).
-                        var upperPoints: [CGPoint] = []
-                        var lowerPoints: [CGPoint] = []
-                        upperPoints.reserveCapacity(steps + 1)
-                        lowerPoints.reserveCapacity(steps + 1)
+                context.drawLayer { layerCtx in
+                    layerCtx.blendMode = .plusLighter
+                    let twoPi = Double.pi * 2.0
+
+                    for f in filaments {
+                        var path = Path()
                         for i in 0...steps {
                             let u = Double(i) / Double(steps)
                             let x = CGFloat(u) * size.width
-                            // Smooth raised-cosine taper to zero at both capsule ends.
-                            let envelope: Double = pow(sin(u * Double.pi), 1.65)
-                            let twoPi: Double = Double.pi * 2.0
-                            let harmonicArg: Double = u * twoPi * ribbon.freq + t * ribbon.speed + ribbon.phase
-                            let harmonic: Double = sin(harmonicArg)
-                            let rippleArg: Double = u * twoPi * ribbon.freq * 0.65 - t * ribbon.speed * 0.7 + ribbon.phase
-                            let ripple: Double = 0.5 + 0.5 * sin(rippleArg)
-                            let ampMod: Double = 0.35 + 0.65 * abs(harmonic) * (0.65 + 0.35 * ripple)
-                            let yOffset = CGFloat(envelope * baseAmp * ribbon.scale * ampMod)
-                            upperPoints.append(CGPoint(x: x, y: midY - yOffset))
-                            lowerPoints.append(CGPoint(x: x, y: midY + yOffset))
-                        }
-                        if let first = upperPoints.first {
-                            path.move(to: first)
-                            for pt in upperPoints.dropFirst() { path.addLine(to: pt) }
-                            for pt in lowerPoints.reversed() { path.addLine(to: pt) }
-                            path.closeSubpath()
-                        }
-                        let gradient = Gradient(colors: [
-                            baseColor.opacity(0.05),
-                            baseColor.opacity(ribbon.opacity),
-                            baseColor.opacity(0.05),
-                        ])
-                        context.fill(
-                            path,
-                            with: .linearGradient(
-                                gradient,
-                                startPoint: CGPoint(x: 0, y: midY),
-                                endPoint: CGPoint(x: size.width, y: midY)
-                            )
-                        )
-                    } else {
-                        for i in 0...steps {
-                            let u = Double(i) / Double(steps)
-                            let x = CGFloat(u) * size.width
-                            let envelope: Double = pow(sin(u * Double.pi), 1.5)
-                            let twoPi: Double = Double.pi * 2.0
-                            let primaryArg: Double = u * twoPi * ribbon.freq + t * ribbon.speed + ribbon.phase
-                            let primary: Double = sin(primaryArg)
-                            let secondaryArg: Double = u * twoPi * ribbon.freq * 1.6 - t * ribbon.speed * 0.85 + ribbon.phase * 1.7
-                            let secondary: Double = 0.35 * sin(secondaryArg)
-                            let waveVal: Double = envelope * baseAmp * ribbon.scale * (primary + secondary) * 0.78
-                            let y = midY + CGFloat(waveVal)
+                            // Smooth Gaussian bell envelope: seamless featherlight taper to zero at both ends.
+                            let centered = u - 0.5
+                            let envelope = exp(-14.5 * centered * centered)
+                            let theta = u * twoPi * f.freq + t * f.speed + f.phase
+                            let yOffset = envelope * amp * f.scale * sin(theta)
+                            let pt = CGPoint(x: x, y: midY + CGFloat(yOffset))
                             if i == 0 {
-                                path.move(to: CGPoint(x: x, y: y))
+                                path.move(to: pt)
                             } else {
-                                path.addLine(to: CGPoint(x: x, y: y))
+                                path.addLine(to: pt)
                             }
                         }
-                        let gradient = Gradient(colors: [
-                            baseColor.opacity(0.10),
-                            baseColor.opacity(ribbon.opacity),
-                            baseColor.opacity(min(1.0, ribbon.opacity + 0.12)),
-                            baseColor.opacity(ribbon.opacity),
-                            baseColor.opacity(0.10),
+
+                        let glowGrad = Gradient(colors: [
+                            baseColor.opacity(0.0),
+                            baseColor.opacity(f.glowOpacity),
+                            baseColor.opacity(f.glowOpacity * 1.15),
+                            baseColor.opacity(f.glowOpacity),
+                            baseColor.opacity(0.0),
                         ])
-                        context.stroke(
+                        layerCtx.stroke(
                             path,
-                            with: .linearGradient(
-                                gradient,
-                                startPoint: CGPoint(x: 0, y: midY),
-                                endPoint: CGPoint(x: size.width, y: midY)
-                            ),
-                            style: StrokeStyle(lineWidth: ribbon.lineWidth, lineCap: .round, lineJoin: .round)
+                            with: .linearGradient(glowGrad, startPoint: CGPoint(x: 0, y: midY), endPoint: CGPoint(x: size.width, y: midY)),
+                            style: StrokeStyle(lineWidth: f.glowWidth, lineCap: .round, lineJoin: .round)
+                        )
+
+                        let coreGrad = Gradient(colors: [
+                            baseColor.opacity(0.0),
+                            baseColor.opacity(f.coreOpacity * 0.75),
+                            baseColor.opacity(f.coreOpacity),
+                            baseColor.opacity(f.coreOpacity * 0.75),
+                            baseColor.opacity(0.0),
+                        ])
+                        layerCtx.stroke(
+                            path,
+                            with: .linearGradient(coreGrad, startPoint: CGPoint(x: 0, y: midY), endPoint: CGPoint(x: size.width, y: midY)),
+                            style: StrokeStyle(lineWidth: f.coreWidth, lineCap: .round, lineJoin: .round)
                         )
                     }
                 }
@@ -264,6 +269,129 @@ public struct VoxtSiriWave: View {
             let alpha = 1.0 - exp(-rate * dt)
             current += (target - current) * alpha
             return current
+        }
+    }
+}
+
+/// Pure two-tap confirmation state machine preventing accidental recording loss.
+public struct VoxtCancelGuard: Equatable, Sendable {
+    public enum Outcome: Equatable, Sendable {
+        case armed
+        case confirmed
+    }
+
+    public var timeout: TimeInterval
+    private var armedAt: Date?
+
+    public init(timeout: TimeInterval = 3.5) {
+        self.timeout = timeout
+    }
+
+    public func isArmed(at now: Date = Date()) -> Bool {
+        guard let armedAt else { return false }
+        return now.timeIntervalSince(armedAt) < timeout
+    }
+
+    @discardableResult
+    public mutating func tap(at now: Date = Date()) -> Outcome {
+        if isArmed(at: now) {
+            armedAt = nil
+            return .confirmed
+        }
+        armedAt = now
+        return .armed
+    }
+
+    public mutating func reset() {
+        armedAt = nil
+    }
+}
+
+/// Inline two-tap cancel button for active recordings: 1st tap morphs `✕` into a
+/// compact monochrome confirm pill (`"Discard?"` / `"放弃？"`), 2nd tap within 3.5 s cancels.
+/// Works identically in both the main app and keyboard extension (no blocking modal alert).
+public struct VoxtCancelConfirmButton: View {
+    public let cancelAccessibilityLabel: String
+    public let confirmTitle: String
+    public var height: CGFloat
+    public let onConfirm: () -> Void
+
+    @State private var guardState = VoxtCancelGuard()
+    @State private var armed = false
+    @State private var disarmTask: Task<Void, Never>?
+    @Environment(\.voxtTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(
+        cancelAccessibilityLabel: String,
+        confirmTitle: String,
+        height: CGFloat = 44,
+        onConfirm: @escaping () -> Void
+    ) {
+        self.cancelAccessibilityLabel = cancelAccessibilityLabel
+        self.confirmTitle = confirmTitle
+        self.height = height
+        self.onConfirm = onConfirm
+    }
+
+    public var body: some View {
+        Button {
+            switch guardState.tap() {
+            case .armed:
+                VoxtHaptics.lightImpact()
+                withAnimation(VoxtMotion.resolved(.spring(response: 0.24, dampingFraction: 0.82), reduceMotion: reduceMotion)) {
+                    armed = true
+                }
+                disarmTask?.cancel()
+                let wait = guardState.timeout
+                disarmTask = Task {
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guardState.reset()
+                        withAnimation(VoxtMotion.resolved(.easeOut(duration: 0.2), reduceMotion: reduceMotion)) {
+                            armed = false
+                        }
+                    }
+                }
+            case .confirmed:
+                disarmTask?.cancel()
+                disarmTask = nil
+                armed = false
+                VoxtHaptics.mediumImpact()
+                onConfirm()
+            }
+        } label: {
+            Group {
+                if armed {
+                    HStack(spacing: 4) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(confirmTitle)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(theme.colors.onInk.color)
+                    .padding(.horizontal, 12)
+                    .frame(height: height)
+                    .background(Capsule().fill(theme.colors.ink.color))
+                } else {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .frame(width: height, height: height)
+                        .voxtGlass(.regular, in: Circle())
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(VoxtTactilePressStyle())
+        .accessibilityLabel(armed ? confirmTitle : cancelAccessibilityLabel)
+        .onDisappear {
+            disarmTask?.cancel()
+            disarmTask = nil
+            guardState.reset()
+            armed = false
         }
     }
 }
@@ -377,7 +505,8 @@ public struct VoxtVoiceCaptureCapsule: View {
                 switch mode {
                 case .recording:
                     VoxtSiriWave(level: liveLevel, foregroundColor: theme.colors.onInk.color)
-                        .frame(width: width - 28, height: height * 0.62)
+                        .frame(width: width - 18, height: height - 4)
+                        .clipShape(Capsule())
                 case .processing(let label):
                     HStack(spacing: VoxtSpacing.sp2) {
                         ProgressView()

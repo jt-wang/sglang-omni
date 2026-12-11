@@ -12,7 +12,7 @@ struct VoxtApp: App {
         WindowGroup {
             RootView(model: model)
                 .onOpenURL { url in
-                    Task { await model.dictation?.open(url) } // the keyboard turning its session on
+                    Task { await model.handleExternalURL(url) } // the keyboard turning its session on
                 }
         }
         .onChange(of: phase) { _, phase in

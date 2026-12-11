@@ -151,7 +151,7 @@ struct VoiceView: View {
                                 Text(item.feature.label)
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(theme.colors.textMuted.color)
-                                Text(item.date, style: .relative)
+                                Text(HistoryTimeFormat.rowSummary(date: item.date, seconds: item.seconds, chinese: showsChinese))
                                     .font(.system(size: 11, weight: .regular))
                                     .foregroundStyle(theme.colors.textMuted.color)
                                 if model.hasAudio(for: item) {
@@ -341,13 +341,11 @@ struct VoiceView: View {
                         switch session.state {
                         case .recording:
                             HStack(spacing: VoxtSpacing.sp3) {
-                                VoxtIconButton(
-                                    symbol: "xmark",
-                                    style: .glass,
-                                    diameter: 44,
-                                    accessibilityLabel: L("Cancel")
+                                VoxtCancelConfirmButton(
+                                    cancelAccessibilityLabel: L("Cancel"),
+                                    confirmTitle: L("Discard?"),
+                                    height: 44
                                 ) {
-                                    VoxtHaptics.lightImpact()
                                     session.cancel()
                                 }
                                 .voxtGlassID("voice.stage.cancel", in: stageNamespace)

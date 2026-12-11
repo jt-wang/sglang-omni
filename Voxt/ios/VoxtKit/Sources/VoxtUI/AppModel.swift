@@ -33,6 +33,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var syncStatus: VoxtSyncStatus = .localOnly
     /// True when the Voxt keyboard extension is enabled in iOS Settings → Keyboards.
     @Published public private(set) var isKeyboardAddedInSystem = false
+    /// Shown briefly when woken from the keyboard extension so the user knows to swipe back.
+    @Published public var keyboardJustWoken = false
     /// Persisted first-open walkthrough progress (ported from Voxt Mobile 1.x).
     @Published public private(set) var onboarding: OnboardingProgress
     @Published public private(set) var history: [HistoryEntry] = []
@@ -134,6 +136,19 @@ public final class AppModel: ObservableObject {
         refreshKeyboardInstallation()
         guard settings.keyboard.ready else { return }
         await dictation?.activate()
+    }
+
+    /// Handles a deep link from the keyboard extension (`voxt://dictation`).
+    /// Activates the background session and remembers `keyboard.ready = true`
+    /// so future launches keep the keyboard ready automatically.
+    public func handleExternalURL(_ url: URL) async {
+        if DictationChannel.isStart(url) {
+            if !settings.keyboard.ready {
+                settings.keyboard.ready = true
+            }
+            await dictation?.open(url)
+            keyboardJustWoken = true
+        }
     }
 
     /// Activates the background keyboard dictation session now and remembers

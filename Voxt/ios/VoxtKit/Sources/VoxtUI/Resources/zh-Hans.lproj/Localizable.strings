@@ -184,3 +184,8 @@
 "Re-process text with current LLM" = "用当前语言模型重新整理";
 "Recording & re-run" = "录音与重跑";
 "Uses %@ and %@. Switch models in Settings anytime to re-run this recording." = "当前使用 %@ 与 %@。随时可在设置中切换模型后重跑此录音。";
+"Version" = "版本";
+"Search languages" = "搜索语言";
+"Discard?" = "放弃？";
+"Keyboard awake — switch back to speak" = "键盘已唤醒，切回原 App 即可说话";
+"Dismiss" = "知道了";

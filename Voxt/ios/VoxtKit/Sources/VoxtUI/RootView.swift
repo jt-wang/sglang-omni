@@ -20,8 +20,13 @@ public struct RootView: View {
                 // The banner goes above the tabs, not over them: as a safe-area inset of
                 // the TabView it covered each tab's navigation bar, Voice's Cancel too.
                 VStack(spacing: 0) {
-                    if let dictation = model.dictation {
-                        KeyboardBanner(host: dictation, language: model.settings.general.language, onTurnOff: { model.turnOffKeyboard() })
+                    if model.keyboardJustWoken {
+                        VoxtLiveStrip(
+                            label: L("Keyboard awake — switch back to speak"),
+                            actionTitle: L("Dismiss"),
+                            actionIdentifier: "keyboard.woken.dismiss",
+                            onAction: { model.keyboardJustWoken = false }
+                        )
                     }
                     TabView(selection: $tab) {
                         NavigationStack {

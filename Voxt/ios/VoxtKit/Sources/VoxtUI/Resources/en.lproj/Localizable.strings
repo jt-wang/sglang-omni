@@ -184,3 +184,8 @@
 "Re-process text with current LLM" = "Re-process text with current LLM";
 "Recording & re-run" = "Recording & re-run";
 "Uses %@ and %@. Switch models in Settings anytime to re-run this recording." = "Uses %@ and %@. Switch models in Settings anytime to re-run this recording.";
+"Version" = "Version";
+"Search languages" = "Search languages";
+"Discard?" = "Discard?";
+"Keyboard awake — switch back to speak" = "Keyboard awake — switch back to speak";
+"Dismiss" = "Dismiss";

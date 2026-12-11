@@ -144,7 +144,32 @@ public struct KeyboardView: View {
                     )
                     .voxtGlassID("kb.top", in: stageNamespace)
 
-                case .off, .needsFullAccess:
+                case .off:
+                    Button {
+                        VoxtHaptics.mediumImpact()
+                        model.activateApp()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(theme.colors.textMuted.color)
+                                .frame(width: 6, height: 6)
+                            Text(K("Wake Voxt"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.92) : Color.white.opacity(0.92)))
+                        .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(K("Wake Voxt"))
+                    .voxtGlassID("kb.top", in: stageNamespace)
+
+                case .needsFullAccess:
                     Text("Voxt")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(theme.colors.textSecondary.color)
@@ -383,38 +408,29 @@ public struct KeyboardView: View {
     private var listeningStage: some View {
         VStack(spacing: 8) {
             VoxtGlassContainer(spacing: 16) {
-                HStack(spacing: 16) {
-                    VoxtIconButton(
-                        symbol: "xmark",
-                        style: .glass,
-                        diameter: 48,
-                        accessibilityLabel: K("Cancel")
+                HStack(spacing: 14) {
+                    VoxtCancelConfirmButton(
+                        cancelAccessibilityLabel: K("Cancel"),
+                        confirmTitle: K("Discard?"),
+                        height: 46
                     ) {
-                        VoxtHaptics.lightImpact()
                         model.cancel()
                     }
                     .voxtGlassID("kb.cancel", in: stageNamespace)
 
                     VoxtVoiceCaptureCapsule(
                         mode: .recording(levels: model.levels, level: level),
-                        width: 164,
-                        height: 72,
+                        width: 176,
+                        height: 64,
                         accessibilityLabel: K("Finish")
                     ) {
                         VoxtHaptics.mediumImpact()
                         model.finish()
                     }
 
-                    VoxtIconButton(
-                        symbol: "checkmark",
-                        style: .ink,
-                        diameter: 48,
-                        accessibilityLabel: K("Done")
-                    ) {
-                        VoxtHaptics.mediumImpact()
-                        model.finish()
-                    }
-                    .voxtGlassID("kb.done", in: stageNamespace)
+                    Color.clear
+                        .frame(width: 46, height: 46)
+                        .accessibilityHidden(true)
                 }
             }
 
@@ -466,31 +482,34 @@ public struct KeyboardView: View {
     }
 
     private var offStage: some View {
-        VStack(spacing: 10) {
-            // Outlined mic in the exact thumb position signals "tap once to wake Voxt" without a wall of text.
-            Button {
-                VoxtHaptics.mediumImpact()
-                model.activateApp()
-            } label: {
-                Image(systemName: "mic")
-                    .font(.system(size: 26, weight: .medium))
+        // Entire center voice area is one generous tap target to wake Voxt immediately.
+        Button {
+            VoxtHaptics.mediumImpact()
+            model.activateApp()
+        } label: {
+            VStack(spacing: 10) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 25, weight: .semibold))
                     .foregroundStyle(theme.colors.textPrimary.color)
                     .frame(width: 78, height: 78)
                     .background(Circle().fill(theme.isDark ? Color(white: 0.14, opacity: 0.92) : Color.white.opacity(0.95)))
                     .overlay(Circle().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.standard))
                     .shadow(color: .black.opacity(theme.isDark ? 0.34 : 0.08), radius: 10, y: 4)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(K("Open Voxt"))
 
-            Text(K("Open Voxt once to keep voice input ready in any app."))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(theme.colors.textSecondary.color)
-                .multilineTextAlignment(.center)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .padding(.horizontal, VoxtSpacing.sp5)
+                Text(K("Tap anywhere here to wake Voxt"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.horizontal, VoxtSpacing.sp5)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(K("Open Voxt"))
     }
 
     private var fullAccessStage: some View {

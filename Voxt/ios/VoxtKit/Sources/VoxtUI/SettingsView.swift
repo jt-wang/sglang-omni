@@ -9,6 +9,7 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var search = ""
     @State private var showDictionary = false
+    @State private var copiedVersion = false
     @Environment(\.voxtTheme) private var theme
 
     private var query: String {
@@ -231,6 +232,25 @@ struct SettingsView: View {
                         .foregroundStyle(theme.colors.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 2)
+                }
+
+                Section {
+                    Button {
+                        Clipboard.copy("Voxt \(AppBuildInfo.currentDisplay)")
+                        VoxtHaptics.lightImpact()
+                        copiedVersion = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedVersion = false
+                        }
+                    } label: {
+                        VoxtSettingRow(
+                            title: L("Version"),
+                            value: copiedVersion ? L("Copied") : AppBuildInfo.currentDisplay
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.version")
                 }
 
                 #if DEBUG
@@ -693,6 +713,43 @@ struct PromptSection: View {
     }
 }
 
+/// Reads and formats the app's semantic version and build number (e.g. `"2.0.0 (35)"`).
+public enum AppBuildInfo {
+    public static func format(shortVersion: String?, build: String?) -> String {
+        let short = shortVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let num = build?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch (short.isEmpty, num.isEmpty) {
+        case (false, false): return "\(short) (\(num))"
+        case (false, true): return short
+        case (true, false): return "Build \(num)"
+        case (true, true): return "—"
+        }
+    }
+
+    public static func currentDisplay(in bundle: Bundle = .main) -> String {
+        format(
+            shortVersion: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            build: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        )
+    }
+
+    public static var currentDisplay: String {
+        currentDisplay(in: .main)
+    }
+}
+
+/// Multilingual search matcher for the ~100 supported languages (English, Chinese, native, ISO code).
+public enum LanguageSearch {
+    public static func matches(_ language: Language, query: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return true }
+        return language.name.localizedCaseInsensitiveContains(q)
+            || language.chinese.localizedCaseInsensitiveContains(q)
+            || (language.native?.localizedCaseInsensitiveContains(q) ?? false)
+            || language.code.localizedCaseInsensitiveContains(q)
+    }
+}
+
 struct LanguagePicker: View {
     @ObservedObject var model: AppModel
     var title: String
@@ -700,12 +757,87 @@ struct LanguagePicker: View {
     var automatic: Bool
 
     var body: some View {
-        Picker(title, selection: $code) {
-            if automatic {
-                Text(L("Same as this iPhone")).tag("")
-            }
-            ForEach(model.languages) { Text($0.displayName(chinese: showsChinese)).tag($0.code) }
+        NavigationLink {
+            LanguagePickerList(model: model, title: title, code: $code, automatic: automatic)
+        } label: {
+            VoxtSettingRow(title: title, value: selectedLabel)
         }
+    }
+
+    private var selectedLabel: String {
+        if code.isEmpty && automatic {
+            return L("Same as this iPhone")
+        }
+        return model.languageName(code)
+    }
+}
+
+private struct LanguagePickerList: View {
+    @ObservedObject var model: AppModel
+    var title: String
+    @Binding var code: String
+    var automatic: Bool
+    @State private var search = ""
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    private var filtered: [Language] {
+        model.languages.filter { LanguageSearch.matches($0, query: search) }
+    }
+
+    var body: some View {
+        List {
+            if automatic && (search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             || L("Same as this iPhone").localizedCaseInsensitiveContains(search)) {
+                Button {
+                    code = ""
+                    VoxtHaptics.selection()
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(L("Same as this iPhone"))
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Spacer()
+                        if code.isEmpty {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(theme.colors.ink.color)
+                        }
+                    }
+                }
+            }
+            ForEach(filtered) { language in
+                Button {
+                    code = language.code
+                    VoxtHaptics.selection()
+                    dismiss()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(language.displayName(chinese: showsChinese))
+                                .voxtText(.body)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            if let native = language.native, !native.isEmpty,
+                               native != language.displayName(chinese: showsChinese) {
+                                Text(native)
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                        }
+                        Spacer()
+                        if code == language.code {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(theme.colors.ink.color)
+                        }
+                    }
+                }
+            }
+        }
+        .voxtGroupedSurface()
+        .searchable(text: $search, prompt: L("Search languages"))
+        .navigationTitle(title)
     }
 }
 
@@ -716,7 +848,7 @@ struct OtherLanguages: View {
 
     var body: some View {
         let chosen = Set(model.settings.general.otherLanguages)
-        List(model.languages.filter { search.isEmpty || $0.displayName(chinese: showsChinese).localizedCaseInsensitiveContains(search) }) { language in
+        List(model.languages.filter { LanguageSearch.matches($0, query: search) }) { language in
             Button {
                 if chosen.contains(language.code) {
                     model.settings.general.otherLanguages.removeAll { $0 == language.code }
@@ -725,9 +857,17 @@ struct OtherLanguages: View {
                 }
             } label: {
                 HStack {
-                    Text(language.displayName(chinese: showsChinese))
-                        .voxtText(.body)
-                        .foregroundStyle(theme.colors.textPrimary.color)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(language.displayName(chinese: showsChinese))
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        if let native = language.native, !native.isEmpty,
+                           native != language.displayName(chinese: showsChinese) {
+                            Text(native)
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
                     Spacer()
                     if chosen.contains(language.code) {
                         Image(systemName: "checkmark")
@@ -738,7 +878,7 @@ struct OtherLanguages: View {
             }
         }
         .voxtGroupedSurface()
-        .searchable(text: $search)
+        .searchable(text: $search, prompt: L("Search languages"))
         .navigationTitle(L("Other languages I speak"))
     }
 }
