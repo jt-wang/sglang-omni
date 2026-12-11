@@ -75,6 +75,14 @@ struct KeyboardSettings: View {
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
 
+            Section {
+                Button(L("Set up again")) {
+                    model.setUpOnboardingAgain()
+                }
+                .voxtText(.body)
+                .foregroundStyle(theme.colors.textPrimary.color)
+            }
+
             #if os(iOS)
             Section {
                 Button {

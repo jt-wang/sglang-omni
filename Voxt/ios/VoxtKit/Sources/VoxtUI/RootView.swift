@@ -3,7 +3,7 @@ import VoxtBridge
 import VoxtDesign
 import VoxtKit
 
-/// The app's three tabs: Voice, History and Settings.
+/// The app's three tabs (Voice, History, Settings) plus the first-open Onboarding walkthrough.
 public struct RootView: View {
     @ObservedObject var model: AppModel
     @State private var tab = 0
@@ -13,33 +13,39 @@ public struct RootView: View {
     }
 
     public var body: some View {
-        // The banner goes above the tabs, not over them: as a safe-area inset of
-        // the TabView it covered each tab's navigation bar, Voice's Cancel too.
-        VStack(spacing: 0) {
-            if let dictation = model.dictation {
-                KeyboardBanner(host: dictation, language: model.settings.general.language, onTurnOff: { model.turnOffKeyboard() })
-            }
-            TabView(selection: $tab) {
-                NavigationStack {
-                    VoiceView(
-                        model: model,
-                        session: model.session,
-                        onOpenHistory: { tab = 1 },
-                        onOpenSettings: { tab = 2 }
-                    )
+        Group {
+            if let step = model.onboarding.screen {
+                OnboardingView(model: model, step: step)
+            } else {
+                // The banner goes above the tabs, not over them: as a safe-area inset of
+                // the TabView it covered each tab's navigation bar, Voice's Cancel too.
+                VStack(spacing: 0) {
+                    if let dictation = model.dictation {
+                        KeyboardBanner(host: dictation, language: model.settings.general.language, onTurnOff: { model.turnOffKeyboard() })
+                    }
+                    TabView(selection: $tab) {
+                        NavigationStack {
+                            VoiceView(
+                                model: model,
+                                session: model.session,
+                                onOpenHistory: { tab = 1 },
+                                onOpenSettings: { tab = 2 }
+                            )
+                        }
+                        .tabItem { Label(L("Voice"), systemImage: "sparkles") }
+                        .tag(0)
+
+                        NavigationStack { HistoryView(model: model) }
+                            .tabItem { Label(L("History"), systemImage: "clock") }
+                            .tag(1)
+
+                        NavigationStack { SettingsView(model: model) }
+                            .tabItem { Label(L("Settings"), systemImage: "gearshape") }
+                            .tag(2)
+                    }
+                    .voxtTabBarMinimizeOnScrollDown()
                 }
-                .tabItem { Label(L("Voice"), systemImage: "mic") }
-                .tag(0)
-
-                NavigationStack { HistoryView(model: model) }
-                    .tabItem { Label(L("History"), systemImage: "clock") }
-                    .tag(1)
-
-                NavigationStack { SettingsView(model: model) }
-                    .tabItem { Label(L("Settings"), systemImage: "gearshape") }
-                    .tag(2)
             }
-            .voxtTabBarMinimizeOnScrollDown()
         }
         .voxtThemed()
         .environment(\.locale, model.uiLocale)

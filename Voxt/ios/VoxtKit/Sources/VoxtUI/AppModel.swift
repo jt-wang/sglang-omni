@@ -31,6 +31,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var syncStatus: VoxtSyncStatus = .localOnly
     /// True when the Voxt keyboard extension is enabled in iOS Settings → Keyboards.
     @Published public private(set) var isKeyboardAddedInSystem = false
+    /// Persisted first-open walkthrough progress (ported from Voxt Mobile 1.x).
+    @Published public private(set) var onboarding: OnboardingProgress
     @Published public private(set) var history: [HistoryEntry] = []
     /// Takes whose text has not been delivered.
     @Published public private(set) var unsent: [Take] = []
@@ -45,6 +47,7 @@ public final class AppModel: ObservableObject {
     private let channel: DictationChannel?
     private let settingsStore: SettingsStore
     private let historyStore: HistoryStore
+    private let defaults: UserDefaults
     let takes: TakeStore
     /// The session that retries takes from History.
     private let retrying: VoiceSession
@@ -54,12 +57,14 @@ public final class AppModel: ObservableObject {
     public init(core: CoreService, keys: KeyStore, recorder: AudioRecorder & MicrophoneHolder, directory: URL,
                 saveDelay: Duration = .milliseconds(500), channel: DictationChannel? = nil,
                 syncProvider: SettingsSyncProvider? = nil,
+                defaults: UserDefaults = .standard,
                 microphoneAllowed: @escaping @Sendable () async -> Bool) {
         self.saveDelay = saveDelay
         self.core = core
         self.keys = keys
         self.channel = channel
         self.syncProvider = syncProvider
+        self.defaults = defaults
         self.syncStatus = syncProvider == nil ? .localOnly : .idle(lastSynced: nil)
         settingsStore = SettingsStore(directory: directory)
         historyStore = HistoryStore(directory: directory)
@@ -69,6 +74,13 @@ public final class AppModel: ObservableObject {
         UILanguage.current = loaded.general.language
         try? channel?.setLanguage(loaded.general.language)
         settings = loaded
+        let initialHistory = historyStore.entries()
+        let initialKeyboardAdded = Self.detectKeyboardInSystem()
+        isKeyboardAddedInSystem = initialKeyboardAdded
+        onboarding = OnboardingProgress.load(
+            from: defaults,
+            alreadySetUp: !initialHistory.isEmpty || initialKeyboardAdded || loaded.keyboard.ready
+        )
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
         var env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: historyStore,
                                      speech: SessionEnvironment.speechEngine(core: core, scratch: scratch),
@@ -76,7 +88,7 @@ public final class AppModel: ObservableObject {
         env.takes = takes
         session = VoiceSession(environment: env, feature: loaded.lastFeature, settings: { loaded })
         retrying = VoiceSession(environment: env, settings: { loaded })
-        history = historyStore.entries()
+        history = initialHistory
         unsent = takes.takes()
         // The keyboard has a session of its own so its state is independent of the
         // Voice screen, while both share one MicRecorder (recording is exclusive).
@@ -121,13 +133,32 @@ public final class AppModel: ObservableObject {
 
     /// Checks whether the Voxt keyboard extension is listed in iOS's active keyboard list.
     public func refreshKeyboardInstallation() {
+        isKeyboardAddedInSystem = Self.detectKeyboardInSystem()
+    }
+
+    private static func detectKeyboardInSystem() -> Bool {
         #if os(iOS)
         let bundlePrefix = (Bundle.main.bundleIdentifier ?? "io.jingtao.voxtmobile") + "."
         let installed = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") ?? []
-        isKeyboardAddedInSystem = installed.contains { $0.hasPrefix(bundlePrefix) }
+        return installed.contains { $0.hasPrefix(bundlePrefix) }
         #else
-        isKeyboardAddedInSystem = false
+        return false
         #endif
+    }
+
+    public func advanceOnboarding() {
+        onboarding.advance()
+        onboarding.save(to: defaults)
+    }
+
+    public func finishOnboarding() {
+        onboarding.finish()
+        onboarding.save(to: defaults)
+    }
+
+    public func setUpOnboardingAgain() {
+        onboarding.setUpAgain()
+        onboarding.save(to: defaults)
     }
 
     /// Turns the keyboard's session off and disables auto-ready on future

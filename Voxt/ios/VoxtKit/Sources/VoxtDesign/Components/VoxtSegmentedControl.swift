@@ -5,13 +5,15 @@ public struct VoxtSegmentOption<Value: Hashable & Sendable>: Identifiable, Senda
     public let value: Value
     public let title: String
     public let symbol: String?
+    public let accessibilityIdentifier: String?
 
     public var id: Value { value }
 
-    public init(_ value: Value, title: String, symbol: String? = nil) {
+    public init(_ value: Value, title: String, symbol: String? = nil, accessibilityIdentifier: String? = nil) {
         self.value = value
         self.title = title
         self.symbol = symbol
+        self.accessibilityIdentifier = accessibilityIdentifier
     }
 }
 
@@ -73,6 +75,7 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
 
     private func segmentButton(_ option: VoxtSegmentOption<Value>) -> some View {
         let active = selection == option.value
+        let isGlass = style == .glass
         return Button {
             guard selection != option.value else { return }
             VoxtHaptics.selection()
@@ -90,14 +93,18 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
                     .font(.system(size: 13, weight: active ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(active ? theme.colors.textPrimary.color : theme.colors.textSecondary.color)
-            .padding(.horizontal, 12)
+            .foregroundStyle(
+                active
+                    ? (isGlass ? theme.colors.onInk.color : theme.colors.textPrimary.color)
+                    : theme.colors.textSecondary.color
+            )
+            .padding(.horizontal, isGlass ? 14 : 12)
             .padding(.vertical, 6)
-            .frame(minHeight: 30)
+            .frame(minHeight: isGlass ? 32 : 30)
             .background {
                 if active {
                     Capsule()
-                        .fill(theme.colors.pillThumb.color)
+                        .fill(isGlass ? theme.colors.ink.color : theme.colors.pillThumb.color)
                         .shadow(color: Color.black.opacity(theme.isDark ? 0.25 : 0.08), radius: 2, y: 1)
                         .matchedGeometryEffect(id: "voxt.segment.thumb", in: thumbNamespace)
                 }
@@ -105,6 +112,7 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(option.accessibilityIdentifier ?? "")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
