@@ -66,6 +66,7 @@ public final class AppModel: ObservableObject {
                                      speech: SessionEnvironment.speechEngine(core: core, scratch: scratch),
                                      microphoneAllowed: microphoneAllowed)
         env.takes = takes
+        env.archiveDeliveredAudio = true
         session = VoiceSession(environment: env, feature: loaded.lastFeature, settings: { loaded })
         retrying = VoiceSession(environment: env, settings: { loaded })
         history = historyStore.entries()
@@ -175,12 +176,64 @@ public final class AppModel: ObservableObject {
     }
 
     func deleteHistory(_ ids: Set<UUID>) {
+        let audioIDs = history.filter { ids.contains($0.id) }.compactMap(\.audioID)
         history = (try? historyStore.delete(ids)) ?? historyStore.entries()
+        for audioID in audioIDs { takes.delete(audioID) }
     }
 
     func clearHistory() {
+        let audioIDs = history.compactMap(\.audioID)
         history = (try? historyStore.clear()) ?? historyStore.entries()
+        for audioID in audioIDs { takes.delete(audioID) }
         dictation?.clearResult()
+    }
+
+    func hasAudio(for entry: HistoryEntry) -> Bool {
+        guard let audioID = entry.audioID else { return false }
+        return takes.hasAudio(audioID)
+    }
+
+    func exportAudioWAV(for entry: HistoryEntry) -> URL? {
+        guard let audioID = entry.audioID else { return nil }
+        return try? takes.exportWAV(audioID)
+    }
+
+    public func retranscribeHistory(_ entry: HistoryEntry, feature: Feature? = nil) async throws -> HistoryEntry {
+        guard let audioID = entry.audioID else { throw SpeechError.noSpeech }
+        let takesStore = takes
+        let recording = try await Task.detached(priority: .userInitiated) {
+            try takesStore.recording(audioID)
+        }.value
+        let snapshot = settings
+        let targetFeature = feature ?? entry.feature
+        let language: String?
+        if snapshot.speech.engine == .onDevice {
+            language = snapshot.general.mainLanguage.isEmpty ? nil : snapshot.general.mainLanguage
+        } else {
+            language = targetFeature == .rewrite || snapshot.general.otherLanguages.isEmpty ? snapshot.mainLanguage() : nil
+        }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
+        let engine = SessionEnvironment.speechEngine(core: core, scratch: scratch)(snapshot, keys)
+        let speechText = try await engine.transcribe(SpeechInput(recording: recording, language: language, terms: snapshot.activeTerms))
+        return try await reprocessHistory(entry, speech: speechText, feature: targetFeature, snapshot: snapshot)
+    }
+
+    public func reprocessHistoryText(_ entry: HistoryEntry, feature: Feature? = nil) async throws -> HistoryEntry {
+        let speechText = entry.speech.isEmpty ? entry.result : entry.speech
+        return try await reprocessHistory(entry, speech: speechText, feature: feature ?? entry.feature, snapshot: settings)
+    }
+
+    private func reprocessHistory(_ entry: HistoryEntry, speech: String, feature: Feature, snapshot: AppSettings) async throws -> HistoryEntry {
+        let request = VoiceSession.request(feature: feature, speech: speech, source: entry.source, turns: [], settings: snapshot, keys: keys)
+        let answer = try await core.process(request)
+        var updated = entry
+        updated.feature = feature
+        updated.speech = speech
+        updated.result = answer.text
+        updated.title = answer.title ?? ""
+        updated.warning = answer.degraded == true ? (answer.warning ?? "") : ""
+        history = (try? historyStore.replace(updated)) ?? historyStore.entries()
+        return updated
     }
 
     var preset: Preset? { presets.first { $0.id == settings.languageModel.preset } }

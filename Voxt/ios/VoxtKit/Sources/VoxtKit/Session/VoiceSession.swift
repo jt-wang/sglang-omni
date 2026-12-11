@@ -48,6 +48,8 @@ public struct SessionEnvironment: Sendable {
     public var minimumSeconds: Double = 0.3
     /// Where takes are kept until their text is delivered; nil keeps nothing.
     public var takes: TakeStore?
+    /// When true, successful recordings are archived in `takes` and linked to their `HistoryEntry.audioID`.
+    public var archiveDeliveredAudio: Bool = false
     /// How often a recording is appended to its take: at most this much is lost when the app is killed.
     public var flushInterval: Duration = .seconds(2)
 
@@ -422,9 +424,18 @@ public final class VoiceSession: ObservableObject {
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
             warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
-            keep(speech: text, request: request)
+            var archivedAudioID: UUID?
+            if env.archiveDeliveredAudio, let take, takeWritten,
+               (try? env.takes?.mark(take, .archived, feature: feature, source: takeSource, turns: turns)) != nil {
+                archivedAudioID = take
+            }
+            let savedToHistory = keep(speech: text, request: request, audioID: archivedAudioID)
             if let take {
-                discard(take)
+                if savedToHistory && archivedAudioID == take {
+                    forget(take)
+                } else {
+                    discard(take)
+                }
                 self.take = nil
             }
             if feature == .rewrite {
@@ -445,20 +456,21 @@ public final class VoiceSession: ObservableObject {
     }
 
     /// Records a delivered answer in the history.
-    private func keep(speech text: String, request: ProcessRequest) {
+    @discardableResult
+    private func keep(speech text: String, request: ProcessRequest, audioID: UUID? = nil) -> Bool {
         let entry = HistoryEntry(feature: feature, speech: text, source: feature == .transcribe ? "" : (request.typed == true || feature == .rewrite ? request.text : ""),
-                                 result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started))
+                                 result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started), audioID: audioID)
         do {
             try env.history.add(entry)
             onHistoryChange?()
+            return true
         } catch {
-            // The answer is on screen, so it counts as delivered: a retry
-            // would type it twice. Only the history entry is lost.
+            return false
         }
     }
 
     /// The core's request for a feature's step.
-    nonisolated static func request(feature: Feature, speech: String, source: String, turns: [CoreTurn],
+    public nonisolated static func request(feature: Feature, speech: String, source: String, turns: [CoreTurn],
                                     settings: AppSettings, keys: KeyStore) -> ProcessRequest {
         let provider = settings.languageModel.provider(keys: keys)
         var request = ProcessRequest(task: feature.rawValue, text: speech, mainLanguage: settings.mainLanguage(),

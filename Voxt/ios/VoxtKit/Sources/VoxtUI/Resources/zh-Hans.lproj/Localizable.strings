@@ -120,3 +120,10 @@
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. 点“关闭”即可结束。如果 iOS 关掉了 Voxt（重启手机或你手动关闭），再打开一次 Voxt 即可。";
 "Ready when Voxt opens" = "打开 Voxt 时就绪";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "关闭后：第一次点键盘上的麦克风时，会打开 Voxt 来开启麦克风。";
+"Original audio" = "原始录音";
+"Play recording" = "播放录音";
+"Stop playback" = "停止播放";
+"Export audio" = "导出音频";
+"Re-running…" = "正在重新处理…";
+"Re-transcribe with current model" = "用当前模型重新识别";
+"Re-run language model" = "仅重新润色";

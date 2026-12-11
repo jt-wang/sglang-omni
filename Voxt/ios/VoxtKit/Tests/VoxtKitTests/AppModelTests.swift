@@ -125,8 +125,10 @@ import VoxtBridge
         let entry = try #require(m.history.first)
         #expect(entry.result == "done" && entry.feature == .rewrite && entry.source == "a draft" && entry.speech == "remote")
         #expect(m.unsent.isEmpty && m.retryingID == nil && recorder.started == 0)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: audio.path).isEmpty)
+        #expect(entry.audioID == original.id && m.hasAudio(for: entry), "delivered take stays archived for History playback and re-run")
         #expect(channel.state()?.resultID == before.resultID && channel.state()?.result == "")
+        m.deleteHistory([entry.id])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: audio.path).isEmpty)
     }
 
     @Test func launchDropsExpiredTakesFromTheUnsentList() async throws {

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import VoxtKit
 
@@ -45,7 +46,7 @@ struct HistoryView: View {
             }
             ForEach(model.history) { entry in
                 NavigationLink {
-                    HistoryDetail(entry: entry)
+                    HistoryDetail(model: model, entry: entry)
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -81,14 +82,21 @@ struct HistoryView: View {
         case .cancelled: return L("Cancelled")
         case .interrupted: return L("Interrupted")
         case .failed: return take.problem?.message ?? ""
-        case .recording: return ""
+        case .recording, .archived: return ""
         }
     }
 }
 
 struct HistoryDetail: View {
-    var entry: HistoryEntry
+    @ObservedObject var model: AppModel
+    @State var entry: HistoryEntry
+    @StateObject private var player = HistoryAudioPlayer()
+    @State private var rerunning = false
+    @State private var rerunError: String?
+    @State private var exportedAudioURL: URL?
     @Environment(\.locale) private var locale
+
+    private var hasSavedAudio: Bool { model.hasAudio(for: entry) }
 
     var body: some View {
         List {
@@ -102,6 +110,41 @@ struct HistoryDetail: View {
                     ShareLink(item: entry.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
                 }
                 .buttonStyle(.borderless)
+            }
+            if hasSavedAudio || !entry.speech.isEmpty {
+                Section(L("Original audio")) {
+                    if hasSavedAudio {
+                        HStack(spacing: 12) {
+                            Button(player.isPlaying ? L("Stop playback") : L("Play recording"),
+                                   systemImage: player.isPlaying ? "stop.fill" : "play.fill") {
+                                togglePlayback()
+                            }
+                            if let audioURL = exportedAudioURL {
+                                ShareLink(item: audioURL) {
+                                    Label(L("Export audio"), systemImage: "square.and.arrow.up")
+                                }
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        Button {
+                            Task { await rerunAudio() }
+                        } label: {
+                            Label(rerunning ? L("Re-running…") : L("Re-transcribe with current model"), systemImage: "arrow.clockwise")
+                        }
+                        .disabled(rerunning)
+                    }
+                    if !entry.speech.isEmpty {
+                        Button {
+                            Task { await rerunText() }
+                        } label: {
+                            Label(rerunning ? L("Re-running…") : L("Re-run language model"), systemImage: "sparkles")
+                        }
+                        .disabled(rerunning)
+                    }
+                    if let rerunError {
+                        Text(rerunError).font(.footnote).foregroundStyle(.red)
+                    }
+                }
             }
             if !entry.warning.isEmpty {
                 Section(L("Kept as recognised")) { Text(entry.warning).font(.callout) }
@@ -124,5 +167,54 @@ struct HistoryDetail: View {
         }
         .navigationTitle(entry.feature.label)
         .inlineTitle()
+        .onAppear {
+            if hasSavedAudio && exportedAudioURL == nil {
+                exportedAudioURL = model.exportAudioWAV(for: entry)
+            }
+        }
+        .onDisappear { player.stop() }
+    }
+
+    private func togglePlayback() {
+        if player.isPlaying { player.stop(); return }
+        if exportedAudioURL == nil { exportedAudioURL = model.exportAudioWAV(for: entry) }
+        guard let url = exportedAudioURL else { return }
+        do { try player.play(url: url); rerunError = nil } catch { rerunError = error.localizedDescription }
+    }
+
+    private func rerunAudio() async {
+        player.stop(); rerunning = true; rerunError = nil
+        defer { rerunning = false }
+        do { entry = try await model.retranscribeHistory(entry) } catch { rerunError = error.localizedDescription }
+    }
+
+    private func rerunText() async {
+        rerunning = true; rerunError = nil
+        defer { rerunning = false }
+        do { entry = try await model.reprocessHistoryText(entry) } catch { rerunError = error.localizedDescription }
+    }
+}
+
+@MainActor
+private final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published private(set) var isPlaying = false
+    private var audioPlayer: AVAudioPlayer?
+    func play(url: URL) throws {
+        stop()
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
+        #endif
+        let p = try AVAudioPlayer(contentsOf: url)
+        p.delegate = self
+        p.prepareToPlay()
+        guard p.play() else { throw CocoaError(.fileReadUnknown) }
+        audioPlayer = p
+        isPlaying = true
+    }
+    func stop() { audioPlayer?.stop(); audioPlayer = nil; isPlaying = false }
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor [weak self] in self?.isPlaying = false; self?.audioPlayer = nil }
     }
 }
