@@ -53,6 +53,10 @@ public struct SessionEnvironment: Sendable {
     public var archiveDeliveredAudio: Bool = false
     /// How often a recording is appended to its take: at most this much is lost when the app is killed.
     public var flushInterval: Duration = .seconds(2)
+    /// Streams audio to the ASR engine while speaking when the engine supports live streaming.
+    public var enableLiveStreaming: Bool = true
+    /// How often live PCM chunks are forwarded to the active streaming ASR session.
+    public var streamInterval: Duration = .milliseconds(200)
 
     public init(core: CoreService, recorder: AudioRecorder, keys: KeyStore, history: HistoryStore,
                 speech: @escaping @Sendable (AppSettings, KeyStore) -> SpeechEngine,
@@ -116,6 +120,11 @@ public final class VoiceSession: ObservableObject {
     private var written = 0
     private var takeWritten = false
     private var flushing: Task<Void, Never>?
+    private var warmupTask: Task<Void, Never>?
+    private var streamTask: Task<Void, Never>?
+    private var liveStream: (any StreamingSpeechSession)?
+    private var liveStreamFailed = false
+    private var streamSent = 0
     private var started = Date()
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
@@ -214,6 +223,7 @@ public final class VoiceSession: ObservableObject {
                     }
                 }
             }
+            startWarmupAndLiveStream(settings: settings())
             if stopRequested {
                 stopRequested = false
                 stop()
@@ -245,11 +255,22 @@ public final class VoiceSession: ObservableObject {
         recorderOwner = nil
         let recording = env.recorder.stop()
         flushing?.cancel()
+        streamTask?.cancel()
+        streamTask = nil
+        let activeLiveStream = liveStream
+        let sentCount = streamSent
+        let streamBroken = liveStreamFailed
+        liveStream = nil
+        liveStreamFailed = false
+        streamSent = 0
         if take != nil, written < recording.samples.count { append(recording.samples[written...]) }
         level = 0
         levels = []
         startedAt = nil
         guard recording.duration >= env.minimumSeconds else {
+            if let activeLiveStream {
+                Task { await activeLiveStream.cancel() }
+            }
             if let take { discard(take) }
             take = nil
             state = .failed(.noSpeech)
@@ -258,10 +279,14 @@ public final class VoiceSession: ObservableObject {
         if let take, takeWritten {
             try? env.takes?.mark(take, .recording, feature: feature, source: takeSource, turns: turns)
         }
-        recognize(recording)
+        recognize(recording, liveStream: streamBroken ? nil : activeLiveStream, streamSent: sentCount)
     }
 
-    private func recognize(_ recording: Recording) {
+    private func recognize(
+        _ recording: Recording,
+        liveStream: (any StreamingSpeechSession)? = nil,
+        streamSent: Int = 0
+    ) {
         let snapshot = settings()
         state = .recognizing
         // Release the recording buffer as soon as speech recognition finishes
@@ -277,7 +302,18 @@ public final class VoiceSession: ObservableObject {
             do {
                 guard let audio = box.recording else { return }
                 box.recording = nil
-                text = await self.transcribe(recording: audio, settings: snapshot)
+                if let liveStream {
+                    if let streamed = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent) {
+                        text = streamed
+                    } else if !Task.isCancelled {
+                        // Seamless fallback to full saved recording so no audio is ever lost.
+                        text = await self.transcribe(recording: audio, settings: snapshot)
+                    } else {
+                        text = nil
+                    }
+                } else {
+                    text = await self.transcribe(recording: audio, settings: snapshot)
+                }
             }
             guard let text, !Task.isCancelled else { return }
             self.speech = text
@@ -309,6 +345,16 @@ public final class VoiceSession: ObservableObject {
         starting = nil
         stopRequested = false
         flushing?.cancel()
+        warmupTask?.cancel()
+        warmupTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        if let active = liveStream {
+            liveStream = nil
+            Task { await active.cancel() }
+        }
+        liveStreamFailed = false
+        streamSent = 0
         if state == .recording {
             recorderOwner = nil
             if take != nil {
@@ -440,16 +486,86 @@ public final class VoiceSession: ObservableObject {
         state = .idle
     }
 
+    private func speechLanguage(for settings: AppSettings) -> String? {
+        if settings.speech.engine == .onDevice {
+            return settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
+        }
+        return feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
+    }
+
+    private func startWarmupAndLiveStream(settings snapshot: AppSettings) {
+        warmupTask?.cancel()
+        let provider = snapshot.languageModel.provider(keys: env.keys)
+        let core = env.core
+        warmupTask = Task {
+            _ = try? await core.warmup(WarmupRequest(provider: provider))
+        }
+
+        streamTask?.cancel()
+        liveStream = nil
+        liveStreamFailed = false
+        streamSent = 0
+        guard env.enableLiveStreaming,
+              let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
+            return
+        }
+        let lang = speechLanguage(for: snapshot)
+        let terms = snapshot.activeTerms
+        let interval = env.streamInterval
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard let session = try await streamingEngine.startStreaming(language: lang, terms: terms) else {
+                    return
+                }
+                guard !Task.isCancelled, self.state == .recording else {
+                    await session.cancel()
+                    return
+                }
+                self.liveStream = session
+                while !Task.isCancelled, self.state == .recording {
+                    let next = self.env.recorder.samples(from: self.streamSent)
+                    if !next.isEmpty {
+                        self.streamSent += next.count
+                        do {
+                            try await session.append(next[...])
+                        } catch {
+                            self.liveStreamFailed = true
+                            await session.cancel()
+                            self.liveStream = nil
+                            return
+                        }
+                    }
+                    try? await Task.sleep(for: interval)
+                }
+            } catch {
+                self.liveStreamFailed = true
+            }
+        }
+    }
+
+    private func finishLiveStream(
+        _ stream: any StreamingSpeechSession,
+        audio: Recording,
+        sent: Int
+    ) async -> String? {
+        do {
+            if sent < audio.samples.count {
+                try await stream.append(audio.samples[sent...])
+            }
+            let text = try await stream.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        } catch {
+            await stream.cancel()
+            return nil
+        }
+    }
+
     private func transcribe(recording: Recording, settings: AppSettings) async -> String? {
         // On-device Apple speech does not auto-detect, so keep the explicit main
         // language (or nil when "Same as this iPhone" to preserve the device locale).
         // Remote Whisper auto-detects when the user speaks other languages.
-        let language: String?
-        if settings.speech.engine == .onDevice {
-            language = settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
-        } else {
-            language = feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
-        }
+        let language = speechLanguage(for: settings)
         let engine = env.speech(settings, env.keys)
         do {
             return try await engine.transcribe(SpeechInput(recording: recording, language: language, terms: settings.activeTerms))

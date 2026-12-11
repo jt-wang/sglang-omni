@@ -43,7 +43,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public struct FeatureSettings: Codable, Equatable, Sendable {
-        public init() {}
+        public init(cleanup: Bool = true, structure: Bool = false, prompt: String = "") {
+            self.cleanup = cleanup
+            self.structure = structure
+            self.prompt = prompt
+        }
 
         public var cleanup = true
         public var structure = false
@@ -108,9 +112,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public var version = 1
     public var general = General()
-    public var transcribe = FeatureSettings()
+    public var transcribe = FeatureSettings(cleanup: true, structure: true)
     public var translate = Translate()
-    public var rewrite = FeatureSettings()
+    public var rewrite = FeatureSettings(cleanup: true, structure: false)
     public var languageModel = LanguageModel()
     public var speech = Speech()
     public var dictionary = Dictionary()

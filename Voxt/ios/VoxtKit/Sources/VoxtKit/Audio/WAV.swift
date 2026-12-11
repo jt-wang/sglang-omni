@@ -70,5 +70,23 @@ public enum WAV {
         return out
     }
 
+    /// Mono float samples (-1...1, clipped) as raw 16-bit little-endian signed PCM bytes
+    /// (without a WAV header) for live streaming speech recognition.
+    public static func encodePCM16(_ samples: ArraySlice<Float>) -> Data {
+        guard !samples.isEmpty else { return Data() }
+        var out = Data(count: samples.count * 2)
+        out.withUnsafeMutableBytes { raw in
+            let scale = Float(Int16.max)
+            var offset = 0
+            for sample in samples {
+                let clamped = max(-1, min(1, sample))
+                let pcm = Int16((clamped * scale).rounded()).littleEndian
+                raw.storeBytes(of: pcm, toByteOffset: offset, as: Int16.self)
+                offset &+= 2
+            }
+        }
+        return out
+    }
+
     static func pcm16(_ sample: Float) -> Int16 { Int16((max(-1, min(1, sample)) * Float(Int16.max)).rounded()).littleEndian }
 }

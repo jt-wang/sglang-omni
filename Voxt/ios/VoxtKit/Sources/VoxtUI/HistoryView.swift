@@ -36,14 +36,6 @@ struct HistoryView: View {
                     .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
             } else {
                 List {
-                    if !model.history.isEmpty {
-                        Section {
-                            filterBar
-                                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
-                                .listRowBackground(Color.clear)
-                        }
-                    }
-
                     if !filteredUnsent.isEmpty {
                         Section {
                             ForEach(filteredUnsent) { take in
@@ -124,6 +116,14 @@ struct HistoryView: View {
                     }
                 }
                 .voxtGroupedSurface()
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if !model.history.isEmpty {
+                        filterBar
+                            .padding(.horizontal, VoxtSpacing.sp4)
+                            .padding(.vertical, VoxtSpacing.sp2)
+                            .background(theme.colors.groupedCanvas.color)
+                    }
+                }
             }
         }
         .searchable(text: $search, prompt: L("Search history"))

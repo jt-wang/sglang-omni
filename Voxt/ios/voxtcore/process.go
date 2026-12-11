@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -28,6 +29,10 @@ var (
 // LLMTimeout bounds one attempt of a request (the macOS app's default
 // write timeout).
 const LLMTimeout = 60 * time.Second
+
+// ShortThinkingOffUnder turns model reasoning off for short dictation cleanup
+// so reasoning-capable models answer immediately instead of spending seconds on CoT.
+const ShortThinkingOffUnder = 300
 
 // answerSchema is Rewrite's JSON answer (internal/session's).
 var answerSchema = func() *llm.Schema {
@@ -125,6 +130,12 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		return ProcessResult{Text: expandSnippets(text, text, list), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
 	}
 	in := baseInput(req)
+	if isPredominantlyChinese(text) && compose.TemplateSet(in.MainLanguage) != compose.Chinese {
+		if prev := strings.TrimSpace(in.MainLanguage); prev != "" {
+			in.OtherLanguages = append(append([]string(nil), in.OtherLanguages...), prev)
+		}
+		in.MainLanguage = "zh"
+	}
 	marked, said := snippet.Mark(text, list)
 	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, true, req.Feature.Structure, marked, len(said) > 0
 	parts, err := compose.BuildParts(in)
@@ -134,12 +145,18 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	if len(parts) == 0 {
 		return ProcessResult{Text: expandSnippets(text, text, list)}, nil
 	}
+
 	res := ProcessResult{Profile: parts[0].Profile()}
 	answers := make([]string, 0, len(parts))
+	inputChars := utf8.RuneCountInString(text)
+	var thinking *llm.Thinking
+	if inputChars <= ShortThinkingOffUnder {
+		thinking = &llm.Thinking{Mode: llm.ThinkOff}
+	}
 	for i, p := range parts {
 		out := appendRules(p.Output, req.Feature.Prompt)
 		resp, err := backend.Chat(ctx, llm.Request{
-			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: utf8.RuneCountInString(text),
+			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: inputChars, Thinking: thinking,
 		})
 		if ctx.Err() != nil {
 			return ProcessResult{}, ctx.Err()
@@ -294,4 +311,23 @@ func messages(out compose.Output) []llm.Message {
 		msgs = append(msgs, llm.Message{Role: llm.Role(m.Role), Content: m.Content})
 	}
 	return msgs
+}
+
+// isPredominantlyChinese reports whether dictated text is mainly Chinese (Han
+// characters without Japanese Kana), so bilingual users on an English-locale
+// phone still get Voxt's full Chinese cleanup & structure prompt rules.
+func isPredominantlyChinese(s string) bool {
+	var han, letters int
+	for _, r := range s {
+		if unicode.In(r, unicode.Hiragana, unicode.Katakana) {
+			return false
+		}
+		if unicode.In(r, unicode.Han) {
+			han++
+			letters++
+		} else if unicode.IsLetter(r) {
+			letters++
+		}
+	}
+	return han >= 4 && han*10 >= letters*3
 }

@@ -17,6 +17,7 @@ final class KeyboardViewController: UIInputViewController {
     private var lastFullAccess = false
     private var lastReturnKeyTitle: String?
     private var lastReturnKeyProminent = false
+    fileprivate private(set) var isKeyboardVisible = false
 
     override func loadView() {
         inputView = KeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
@@ -55,6 +56,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        isKeyboardVisible = true
         hasDictationKey = true
         refreshHostView(force: false)
         // Always re-attach observers and polling on every viewWillAppear:
@@ -65,17 +67,20 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        isKeyboardVisible = false
         model?.disappear()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        guard isKeyboardVisible, viewIfLoaded?.window != nil else { return }
         model?.fieldChanged()
         refreshHostView(force: false)
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
+        guard isKeyboardVisible, viewIfLoaded?.window != nil else { return }
         model?.fieldChanged()
     }
 
@@ -151,13 +156,18 @@ final class KeyboardViewController: UIInputViewController {
 /// Dynamic proxy adapter that always reads the controller's live `textDocumentProxy`.
 @MainActor
 private final class ProxyInput: TextInput {
-    private weak var controller: UIInputViewController?
+    private weak var controller: KeyboardViewController?
 
-    init(controller: UIInputViewController) {
+    init(controller: KeyboardViewController) {
         self.controller = controller
     }
 
-    private var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
+    private var proxy: UITextDocumentProxy? {
+        guard let controller, controller.isKeyboardVisible, controller.viewIfLoaded?.window != nil else {
+            return nil
+        }
+        return controller.textDocumentProxy
+    }
 
     var documentIdentifier: UUID? { proxy?.documentIdentifier }
     var documentContextBeforeInput: String? { proxy?.documentContextBeforeInput }
