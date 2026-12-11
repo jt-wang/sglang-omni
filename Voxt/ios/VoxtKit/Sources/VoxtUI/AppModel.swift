@@ -21,6 +21,9 @@ public final class AppModel: ObservableObject {
                 let chinese = showsChinese
                 languages.sort { $0.displayName(chinese: chinese) < $1.displayName(chinese: chinese) }
             }
+            if settings.diagnostics != oldValue.diagnostics {
+                DiagnosticsLog.shared.setConfig(settings.diagnostics)
+            }
             scheduleSave()
         }
     }
@@ -35,7 +38,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var isKeyboardAddedInSystem = false
     /// Shown briefly when woken from the keyboard extension so the user knows to swipe back.
     @Published public var keyboardJustWoken = false
-    /// Persisted first-open walkthrough progress (ported from Voxt Mobile 1.x).
+    /// Persisted first-open walkthrough progress.
     @Published public private(set) var onboarding: OnboardingProgress
     @Published public private(set) var history: [HistoryEntry] = []
     /// Takes whose text has not been delivered.
@@ -76,6 +79,7 @@ public final class AppModel: ObservableObject {
         takes.recover()
         let loaded = settingsStore.load()
         UILanguage.current = loaded.general.language
+        DiagnosticsLog.shared.setConfig(loaded.diagnostics)
         try? channel?.setLanguage(loaded.general.language)
         settings = loaded
         let initialHistory = historyStore.entries()
@@ -288,6 +292,15 @@ public final class AppModel: ObservableObject {
     func exportAudioWAV(for entry: HistoryEntry) -> URL? {
         guard let audioID = entry.audioID else { return nil }
         return try? takes.exportWAV(audioID)
+    }
+
+    func diagnosticReport() -> String {
+        DiagnosticsLog.shared.exportReport(
+            appVersion: AppBuildInfo.currentDisplay,
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            speechEngine: speechDisplayName,
+            llmPreset: settings.languageModel.preset
+        )
     }
 
     /// Re-runs speech recognition + language model processing on a history entry's saved audio

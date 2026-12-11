@@ -46,11 +46,15 @@ struct SettingsView: View {
 
     private var showDeveloperSection: Bool {
         model.settings.developer.enabled
-            && matches(L("Developer options"), "developer", "debug", "prompt", "streaming", "headstart")
+            && matches(L("Developer options"), "developer", "prompt", "streaming", "headstart")
+    }
+
+    private var showDiagnosticsSection: Bool {
+        matches(L("Debug diagnostics"), L("Diagnostics"), "debug", "log", "telemetry", "trace")
     }
 
     private var hasAnyMatch: Bool {
-        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection || showDeveloperSection
+        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection || showDeveloperSection || showDiagnosticsSection
     }
 
     var body: some View {
@@ -233,17 +237,31 @@ struct SettingsView: View {
                 }
             }
 
-            if showDeveloperSection {
+            if showDeveloperSection || showDiagnosticsSection {
                 Section {
-                    NavigationLink {
-                        DeveloperSettings(model: model)
-                    } label: {
-                        VoxtSettingRow(
-                            title: L("Developer options"),
-                            subtitle: L("Latency tuning and prompt overrides")
-                        )
+                    if showDeveloperSection {
+                        NavigationLink {
+                            DeveloperSettings(model: model)
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Developer options"),
+                                subtitle: L("Latency tuning and prompt overrides")
+                            )
+                        }
+                        .accessibilityIdentifier("settings.developer")
                     }
-                    .accessibilityIdentifier("settings.developer")
+
+                    if showDiagnosticsSection {
+                        NavigationLink {
+                            DiagnosticsSettings(model: model)
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Debug diagnostics"),
+                                value: model.settings.diagnostics.enabled ? L("On") : L("Off")
+                            )
+                        }
+                        .accessibilityIdentifier("settings.diagnostics")
+                    }
                 }
             }
 
@@ -418,6 +436,140 @@ struct DeveloperSettings: View {
         }
         .voxtGroupedSurface()
         .navigationTitle(L("Developer options"))
+    }
+}
+
+struct DiagnosticsSettings: View {
+    @ObservedObject var model: AppModel
+    @State private var copied = false
+    @State private var pendingOptIn: OptInKind?
+    @State private var eventCount = DiagnosticsLog.shared.count
+    @Environment(\.voxtTheme) private var theme
+
+    private enum OptInKind: Identifiable {
+        case text
+        case prompts
+        case audio
+
+        var id: Self { self }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(L("Enable debug logging"), isOn: $model.settings.diagnostics.enabled)
+                    .accessibilityIdentifier("diagnostics.enabled")
+            } footer: {
+                Text(L("Default debug logging records only timings, character counts, and error codes—never your text, prompts, or audio."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            if model.settings.diagnostics.enabled {
+                Section {
+                    Toggle(
+                        L("Include text content"),
+                        isOn: Binding(
+                            get: { model.settings.diagnostics.includeTextContent },
+                            set: { next in
+                                if next { pendingOptIn = .text } else { model.settings.diagnostics.includeTextContent = false }
+                            }
+                        )
+                    )
+                    Toggle(
+                        L("Include prompt rules"),
+                        isOn: Binding(
+                            get: { model.settings.diagnostics.includePrompts },
+                            set: { next in
+                                if next { pendingOptIn = .prompts } else { model.settings.diagnostics.includePrompts = false }
+                            }
+                        )
+                    )
+                    Toggle(
+                        L("Include audio diagnostics"),
+                        isOn: Binding(
+                            get: { model.settings.diagnostics.includeAudioDiagnostics },
+                            set: { next in
+                                if next { pendingOptIn = .audio } else { model.settings.diagnostics.includeAudioDiagnostics = false }
+                            }
+                        )
+                    )
+                } header: {
+                    VoxtSectionHeader(L("Sensitive capture (opt-in)"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("API keys and auth tokens are always stripped even when sensitive capture is enabled."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+
+                Section {
+                    VoxtSettingRow(title: L("Recorded events"), value: "\(eventCount)")
+
+                    Button {
+                        Clipboard.copy(model.diagnosticReport())
+                        VoxtHaptics.success()
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copied = false
+                        }
+                    } label: {
+                        VoxtSettingRow(title: copied ? L("Copied") : L("Copy diagnostic log"))
+                    }
+                    .accessibilityIdentifier("diagnostics.copy")
+
+                    Button(role: .destructive) {
+                        DiagnosticsLog.shared.clear()
+                        eventCount = 0
+                    } label: {
+                        Text(L("Clear logs"))
+                    }
+                    .accessibilityIdentifier("diagnostics.clear")
+                }
+            }
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(L("Debug diagnostics"))
+        .onAppear {
+            eventCount = DiagnosticsLog.shared.count
+        }
+        .onChange(of: model.settings.diagnostics.enabled) { _, _ in
+            eventCount = DiagnosticsLog.shared.count
+        }
+        .alert(item: $pendingOptIn) { kind in
+            Alert(
+                title: Text(alertTitle(for: kind)),
+                message: Text(alertMessage(for: kind)),
+                primaryButton: .default(Text(L("Enable"))) {
+                    switch kind {
+                    case .text: model.settings.diagnostics.includeTextContent = true
+                    case .prompts: model.settings.diagnostics.includePrompts = true
+                    case .audio: model.settings.diagnostics.includeAudioDiagnostics = true
+                    }
+                },
+                secondaryButton: .cancel(Text(L("Cancel")))
+            )
+        }
+    }
+
+    private func alertTitle(for kind: OptInKind) -> String {
+        switch kind {
+        case .text: return L("Include text content in logs?")
+        case .prompts: return L("Include prompt rules in logs?")
+        case .audio: return L("Include audio diagnostics?")
+        }
+    }
+
+    private func alertMessage(for kind: OptInKind) -> String {
+        switch kind {
+        case .text:
+            return L("Copied diagnostic logs will contain your recognized and cleaned text. Only turn this on when sharing a reproduction you are comfortable disclosing.")
+        case .prompts:
+            return L("Copied diagnostic logs will contain your custom prompt rules. Only turn this on when debugging formatting behavior.")
+        case .audio:
+            return L("Allows attaching recent recordings when troubleshooting speech recognition issues. Turn off when finished.")
+        }
     }
 }
 

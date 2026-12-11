@@ -113,7 +113,7 @@ import VoxtBridge
         #expect(KeyboardView.localized("Transcribe", language: "en") == "Transcribe")
     }
 
-    /// Learned from Voxt Mobile 1.x `UserVisibleStringsL10nTests`: statically scan
+    /// Statically scan
     /// shipped SwiftUI views so no raw untranslated literal slips past `L(...)` / `K(...)`.
     @Test func noUnlocalizedSwiftUILiteralsInShippedViews() throws {
         let allowedLiterals: Set<String> = ["", "Voxt", " "]
@@ -142,7 +142,7 @@ import VoxtBridge
         #expect(violations.isEmpty, "Unlocalized SwiftUI literals: \(violations.joined(separator: ", "))")
     }
 
-    /// Learned from Voxt Mobile 1.x `LocalizationBundleTests`: verify app-level
+    /// Verify app-level
     /// `InfoPlist.strings` permission prompts exist and are localized for both languages.
     @Test func infoPlistPermissionPromptsAreLocalizedAndValid() throws {
         let appResources = URL(fileURLWithPath: #filePath)

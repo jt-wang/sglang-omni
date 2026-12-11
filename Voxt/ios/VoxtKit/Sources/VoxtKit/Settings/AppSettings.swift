@@ -135,6 +135,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var snippets: [Snippet] = []
     public var keyboard = Keyboard()
     public var developer = Developer()
+    public var diagnostics = DiagnosticsConfig()
     /// The feature the voice screen opens with.
     public var lastFeature = Feature.transcribe
 

@@ -59,6 +59,8 @@ public struct SessionEnvironment: Sendable {
     public var streamInterval: Duration = .milliseconds(200)
     /// Silence pause before launching a speculative background cleanup on the current partial transcript.
     public var headStartPauseDuration: Duration = .milliseconds(900)
+    /// Privacy-tiered diagnostics logger (no-op when disabled).
+    public var diagnostics: DiagnosticsLog = .shared
 
     public init(core: CoreService, recorder: AudioRecorder, keys: KeyStore, history: HistoryStore,
                 speech: @escaping @Sendable (AppSettings, KeyStore) -> SpeechEngine,
@@ -131,6 +133,7 @@ public final class VoiceSession: ObservableObject {
     private var speculative: SpeculativeCleaner?
     private var headStartTask: Task<Void, Never>?
     private var latestPartial = ""
+    private var loggedFirstPartial = false
     private var started = Date()
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
@@ -219,6 +222,10 @@ public final class VoiceSession: ObservableObject {
                 takeWritten = take != nil
             }
             state = .recording
+            env.diagnostics.record(.session, "session.start", fields: [
+                "feature": feature.rawValue,
+                "speechEngine": settings().speech.engine.rawValue,
+            ])
             if takeWritten {
                 let interval = env.flushInterval
                 flushing = Task { [weak self] in
@@ -275,6 +282,7 @@ public final class VoiceSession: ObservableObject {
         streamSent = 0
         speculative = nil
         latestPartial = ""
+        loggedFirstPartial = false
         liveTranscript = ""
         if take != nil, written < recording.samples.count { append(recording.samples[written...]) }
         level = 0
@@ -294,11 +302,18 @@ public final class VoiceSession: ObservableObject {
             try? env.takes?.mark(take, .recording, feature: feature, source: takeSource, turns: turns)
         }
         let snapshot = settings()
+        env.diagnostics.record(.session, "session.stop", durationMs: Int(recording.duration * 1000), fields: [
+            "feature": feature.rawValue,
+            "samples": "\(recording.samples.count)",
+            "streaming": activeLiveStream != nil && !streamBroken ? "true" : "false",
+            "partial": stopPartial,
+        ])
         // Stop-time HeadStart: overlap ASR finalization with speculative LLM cleanup when we already have a partial.
         if let activeSpeculative,
            feature == .transcribe,
            snapshot.transcribe.cleanup,
            !stopPartial.isEmpty {
+            env.diagnostics.record(.headstart, "headstart.stop_trigger", fields: ["partial": stopPartial])
             let req = Self.request(
                 feature: .transcribe,
                 speech: stopPartial,
@@ -340,6 +355,7 @@ public final class VoiceSession: ObservableObject {
                 return
             }
             let text: String?
+            let asrStart = ContinuousClock.now
             do {
                 guard let audio = box.recording else {
                     speculative?.cancelAll()
@@ -350,6 +366,7 @@ public final class VoiceSession: ObservableObject {
                     if let streamed = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent) {
                         text = streamed
                     } else if !Task.isCancelled {
+                        self.env.diagnostics.record(.asr, "asr.stream.fallback", fields: ["reason": "empty_or_error"])
                         // Seamless fallback to full saved recording so no audio is ever lost.
                         text = await self.transcribe(recording: audio, settings: snapshot)
                     } else {
@@ -363,6 +380,12 @@ public final class VoiceSession: ObservableObject {
                 speculative?.cancelAll()
                 return
             }
+            let asrMs = Int(asrStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                            + asrStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+            self.env.diagnostics.record(.asr, "asr.done", durationMs: asrMs, fields: [
+                "engine": snapshot.speech.engine.rawValue,
+                "speech": text,
+            ])
             self.speech = text
             self.state = .composing
             await self.compose(speech: text, settings: snapshot, speculative: speculative)
@@ -401,6 +424,7 @@ public final class VoiceSession: ObservableObject {
         speculative?.cancelAll()
         speculative = nil
         latestPartial = ""
+        loggedFirstPartial = false
         liveTranscript = ""
         if let active = liveStream {
             liveStream = nil
@@ -422,6 +446,7 @@ public final class VoiceSession: ObservableObject {
         level = 0
         levels = []
         startedAt = nil
+        env.diagnostics.record(.session, "session.cancel", fields: ["feature": feature.rawValue])
         keepTake(.cancelled)
         state = .idle
     }
@@ -533,6 +558,7 @@ public final class VoiceSession: ObservableObject {
         speculative?.cancelAll()
         speculative = nil
         latestPartial = ""
+        loggedFirstPartial = false
         liveTranscript = ""
         speech = ""
         result = ""
@@ -566,6 +592,7 @@ public final class VoiceSession: ObservableObject {
         speculative?.cancelAll()
         speculative = nil
         latestPartial = ""
+        loggedFirstPartial = false
         liveTranscript = ""
         liveStream = nil
         liveStreamFailed = false
@@ -596,6 +623,7 @@ public final class VoiceSession: ObservableObject {
                     }
                 }
                 self.liveStream = session
+                self.env.diagnostics.record(.asr, "asr.stream.start", fields: ["engine": snapshot.speech.engine.rawValue])
                 while !Task.isCancelled, self.state == .recording {
                     let next = self.env.recorder.samples(from: self.streamSent)
                     if !next.isEmpty {
@@ -654,6 +682,10 @@ public final class VoiceSession: ObservableObject {
         guard !trimmed.isEmpty, trimmed != latestPartial else { return }
         latestPartial = trimmed
         liveTranscript = trimmed
+        if !loggedFirstPartial {
+            loggedFirstPartial = true
+            env.diagnostics.record(.asr, "asr.stream.first_partial", durationMs: Int(Date().timeIntervalSince(started) * 1000), fields: ["partial": trimmed])
+        }
 
         headStartTask?.cancel()
         guard let speculative,
@@ -675,22 +707,40 @@ public final class VoiceSession: ObservableObject {
         headStartTask = Task { [weak self] in
             try? await Task.sleep(for: pauseDelay)
             guard !Task.isCancelled, let self, self.state == .recording else { return }
+            self.env.diagnostics.record(.headstart, "headstart.pause_trigger", fields: ["partial": trimmed])
             speculative.speculate(text: trimmed, request: req)
         }
     }
 
     private func compose(speech text: String, settings: AppSettings, speculative: SpeculativeCleaner? = nil) async {
         let request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
+        let llmStart = ContinuousClock.now
         do {
             let answer: ProcessResult
+            var usedHeadStart = false
             if let speculative, feature == .transcribe, settings.transcribe.cleanup,
                let precomputed = await speculative.resolve(finalText: text) {
                 answer = precomputed
+                usedHeadStart = true
+                env.diagnostics.record(.headstart, "headstart.hit", fields: ["speech": text])
             } else {
+                if speculative != nil {
+                    env.diagnostics.record(.headstart, "headstart.miss", fields: ["speech": text])
+                }
                 speculative?.cancelAll()
                 answer = try await env.core.process(request)
             }
             guard !Task.isCancelled else { return }
+            let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                            + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+            env.diagnostics.record(.llm, "llm.done", durationMs: llmMs, fields: [
+                "preset": settings.languageModel.preset,
+                "headStart": usedHeadStart ? "hit" : "miss",
+                "degraded": answer.degraded == true ? "true" : "false",
+                "speech": text,
+                "result": answer.text,
+                "prompt": request.feature.prompt ?? "",
+            ])
             result = answer.text
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
@@ -722,6 +772,7 @@ public final class VoiceSession: ObservableObject {
     /// Ends in problem, unless the session was cancelled meanwhile.
     private func finish(problem: SessionProblem) {
         guard !Task.isCancelled else { return }
+        env.diagnostics.record(.session, "session.failed", fields: ["problem": String(describing: problem)])
         keepTake(.failed, problem: problem)
         state = .failed(problem)
     }
