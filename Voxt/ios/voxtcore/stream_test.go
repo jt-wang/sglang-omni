@@ -34,12 +34,12 @@ type fakeFileOnlyProvider struct{}
 func (fakeFileOnlyProvider) Caps() asr.Caps { return asr.Caps{File: true} }
 
 type fakeLiveStream struct {
-	events   chan asr.Event
-	mu       sync.Mutex
-	bytes    int
-	closed   bool
-	finished bool
-	salvage  string
+	events       chan asr.Event
+	mu           sync.Mutex
+	bytes        int
+	closed       bool
+	finished     bool
+	salvage      string
 	failOnFinish error
 }
 
@@ -219,8 +219,6 @@ func TestStreamingASRSalvagesTextWhenFinishFails(t *testing.T) {
 		PCMBase64: base64.StdEncoding.EncodeToString(make([]byte, 6400)),
 	})
 	_, _ = decodeReply[StreamPushResult](t, calls.Call("sv2", MethodStreamPush, pushParams))
-	// Give the reader goroutine a moment to ingest EventPiece before Finish errors.
-	time.Sleep(15 * time.Millisecond)
 
 	finParams, _ := json.Marshal(StreamFinishRequest{StreamID: startRes.StreamID})
 	finRes, finErr := decodeReply[SpeechResult](t, calls.Call("sv3", MethodStreamFinish, finParams))
