@@ -43,6 +43,7 @@ public struct RootView: View {
                             .tabItem { Label(L("Settings"), systemImage: "gearshape") }
                             .tag(2)
                     }
+                    .environment(\.symbolVariants, .none)
                     .voxtTabBarMinimizeOnScrollDown()
                 }
             }

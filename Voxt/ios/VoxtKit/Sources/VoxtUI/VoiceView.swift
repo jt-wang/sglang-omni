@@ -46,14 +46,16 @@ struct VoiceView: View {
                     if shouldShowLatestCard {
                         if let latest = model.history.first {
                             latestTranscriptCard(latest)
+                                .padding(.top, 56)
                         } else {
                             emptyTranscriptCard
+                                .padding(.top, 56)
                         }
                     }
                 }
-                .padding(.horizontal, VoxtSpacing.gutter)
-                .padding(.top, VoxtSpacing.sp6)
-                .padding(.bottom, 188)
+                .padding(.horizontal, 20)
+                .padding(.top, VoxtSpacing.sp4)
+                .padding(.bottom, 210)
             }
             .scrollDismissesKeyboard(.interactively)
 
@@ -83,28 +85,28 @@ struct VoiceView: View {
             HStack {
                 Text(L("Latest"))
                     .voxtText(.caption)
-                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .foregroundStyle(theme.colors.textMuted.color)
                 Spacer()
                 Text(model.speechDisplayName)
                     .voxtText(.caption)
                     .foregroundStyle(theme.colors.textMuted.color)
             }
             Text(L("Your transcripts appear here."))
-                .voxtText(.body)
+                .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(theme.colors.textSecondary.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, VoxtSpacing.sp1)
+                .padding(.vertical, 6)
         }
-        .padding(VoxtSpacing.sp5)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(theme.colors.elevatedCard.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
-        .shadow(color: .black.opacity(theme.isDark ? 0.28 : 0.05), radius: 16, y: 6)
     }
 
     private func latestTranscriptCard(_ latest: HistoryEntry) -> some View {
@@ -112,14 +114,15 @@ struct VoiceView: View {
             HStack {
                 Text(L("Latest"))
                     .voxtText(.caption)
-                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .foregroundStyle(theme.colors.textMuted.color)
                 Spacer()
                 Text(latest.date, style: .relative)
                     .voxtText(.caption)
                     .foregroundStyle(theme.colors.textMuted.color)
             }
             Text(latest.title.isEmpty ? latest.result : latest.title)
-                .voxtText(.body)
+                .font(.system(size: 15.5, weight: .regular))
+                .lineSpacing(3)
                 .foregroundStyle(theme.colors.textPrimary.color)
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,16 +143,16 @@ struct VoiceView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(VoxtSpacing.sp5)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(theme.colors.elevatedCard.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
-        .shadow(color: .black.opacity(theme.isDark ? 0.28 : 0.05), radius: 16, y: 6)
     }
 
     // MARK: - Translate / Rewrite Composer
@@ -282,7 +285,7 @@ struct VoiceView: View {
                 .padding(.horizontal, VoxtSpacing.gutter)
                 .padding(.vertical, VoxtSpacing.sp2)
             } else {
-                VStack(spacing: 14) {
+                VStack(spacing: 16) {
                     activeStatusPill
 
                     if !session.isBusy {
@@ -371,17 +374,17 @@ struct VoiceView: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: "mic.fill")
-                                        .font(.system(size: 17, weight: .semibold))
+                                        .font(.system(size: 17.5, weight: .semibold))
                                     Text(idleMicLabel)
-                                        .font(.system(size: 15.5, weight: .semibold))
+                                        .font(.system(size: 16, weight: .semibold))
                                 }
                                 .foregroundStyle(theme.colors.onInk.color)
-                                .padding(.horizontal, 40)
-                                .frame(height: 58)
+                                .padding(.horizontal, 44)
+                                .frame(minWidth: 244, minHeight: 62)
                                 .background(Capsule().fill(theme.colors.ink.color))
                                 .shadow(
-                                    color: .black.opacity(theme.isDark ? 0.42 : 0.18),
-                                    radius: 18,
+                                    color: .black.opacity(theme.isDark ? 0.44 : 0.14),
+                                    radius: 16,
                                     y: 8
                                 )
                             }
@@ -395,7 +398,7 @@ struct VoiceView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, VoxtSpacing.gutter)
                 .padding(.top, VoxtSpacing.sp2)
-                .padding(.bottom, 22)
+                .padding(.bottom, 28)
             }
         }
     }

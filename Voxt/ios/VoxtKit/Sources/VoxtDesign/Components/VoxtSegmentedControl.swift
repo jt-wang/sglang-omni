@@ -52,12 +52,12 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
     }
 
     public var body: some View {
-        let track = HStack(spacing: 3) {
+        let track = HStack(spacing: 2) {
             ForEach(options) { option in
                 segmentButton(option)
             }
         }
-        .padding(4)
+        .padding(4.5)
 
         Group {
             switch style {
@@ -69,17 +69,16 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
                 track
                     .background(
                         Capsule()
-                            .fill(theme.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.86))
+                            .fill(theme.isDark ? Color(white: 0.12, opacity: 0.88) : Color.white.opacity(0.92))
                     )
-                    .voxtGlass(.regular, in: Capsule())
                     .overlay(
                         Capsule()
                             .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
                     )
                     .shadow(
-                        color: Color.black.opacity(theme.isDark ? 0.32 : 0.08),
-                        radius: 12,
-                        y: 4
+                        color: Color.black.opacity(theme.isDark ? 0.34 : 0.06),
+                        radius: 10,
+                        y: 3
                     )
             }
         }
@@ -104,7 +103,7 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
                         .font(.system(size: 11.5, weight: .semibold))
                 }
                 Text(option.title)
-                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+                    .font(.system(size: isGlass ? 12.5 : 13, weight: active ? .semibold : .medium))
                     .lineLimit(1)
             }
             .foregroundStyle(
@@ -112,9 +111,9 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
                     ? (isGlass ? theme.colors.onInk.color : theme.colors.textPrimary.color)
                     : theme.colors.textSecondary.color
             )
-            .padding(.horizontal, isGlass ? 14 : 12)
+            .padding(.horizontal, isGlass ? 13 : 12)
             .padding(.vertical, 6)
-            .frame(minHeight: isGlass ? 32 : 30)
+            .frame(minHeight: isGlass ? 31 : 30)
             .background {
                 if active {
                     Capsule()

@@ -306,12 +306,12 @@ public struct VoxtEmptyState<Action: View>: View {
     public var body: some View {
         VStack(spacing: VoxtSpacing.sp3) {
             Image(systemName: symbol)
-                .font(.system(size: 26, weight: .regular))
+                .font(.system(size: 26, weight: .light))
                 .foregroundStyle(theme.colors.textMuted.color)
                 .accessibilityHidden(true)
             Text(title)
-                .voxtText(.cardTitle)
-                .foregroundStyle(theme.colors.textPrimary.color)
+                .voxtText(.callout)
+                .foregroundStyle(theme.colors.textSecondary.color)
                 .multilineTextAlignment(.center)
             if let message, !message.isEmpty {
                 Text(message)
