@@ -8,7 +8,6 @@ import VoxtKit
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var search = ""
-    @State private var showLanguages = false
     @State private var showDictionary = false
     @Environment(\.voxtTheme) private var theme
 
@@ -146,39 +145,29 @@ struct SettingsView: View {
             if showLanguagesSection || showDictionarySection {
                 Section {
                     if showLanguagesSection {
-                        DisclosureGroup(isExpanded: Binding(
-                            get: { !query.isEmpty || showLanguages },
-                            set: { showLanguages = $0 }
-                        )) {
-                            Picker(L("App language"), selection: $model.settings.general.language) {
-                                Text(L("Same as this iPhone")).tag("")
-                                ForEach(AppLocalization.supported, id: \.self) { tag in
-                                    Text(AppLocalization.displayName(tag)).tag(tag)
-                                }
+                        Picker(L("App language"), selection: $model.settings.general.language) {
+                            Text(L("Same as this iPhone")).tag("")
+                            ForEach(AppLocalization.supported, id: \.self) { tag in
+                                Text(AppLocalization.displayName(tag)).tag(tag)
                             }
-                            .accessibilityIdentifier("settings.appLanguage")
+                        }
+                        .accessibilityIdentifier("settings.appLanguage")
 
-                            LanguagePicker(
-                                model: model,
-                                title: L("Main language"),
-                                code: $model.settings.general.mainLanguage,
-                                automatic: true
-                            )
+                        LanguagePicker(
+                            model: model,
+                            title: L("Main language"),
+                            code: $model.settings.general.mainLanguage,
+                            automatic: true
+                        )
 
-                            NavigationLink {
-                                OtherLanguages(model: model)
-                            } label: {
-                                VoxtSettingRow(
-                                    title: L("Other languages I speak"),
-                                    value: model.settings.general.otherLanguages.isEmpty
-                                        ? nil
-                                        : "\(model.settings.general.otherLanguages.count)"
-                                )
-                            }
+                        NavigationLink {
+                            OtherLanguages(model: model)
                         } label: {
                             VoxtSettingRow(
-                                title: L("Languages"),
-                                value: mainLanguageSummary
+                                title: L("Other languages I speak"),
+                                value: model.settings.general.otherLanguages.isEmpty
+                                    ? nil
+                                    : "\(model.settings.general.otherLanguages.count)"
                             )
                         }
                     }
@@ -261,11 +250,6 @@ struct SettingsView: View {
         .voxtGroupedSurface()
         .searchable(text: $search, prompt: L("Search settings"))
         .navigationTitle(L("Settings"))
-    }
-
-    private var mainLanguageSummary: String {
-        let code = model.settings.general.mainLanguage
-        return code.isEmpty ? L("Auto") : model.languageName(code)
     }
 
     private var llmRowValue: String {
@@ -488,6 +472,14 @@ struct SpeechSettings: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            }
+            Section {
+                LanguagePicker(
+                    model: model,
+                    title: L("Main language"),
+                    code: $model.settings.general.mainLanguage,
+                    automatic: true
+                )
             }
             switch model.settings.speech.engine {
             case .onDevice:

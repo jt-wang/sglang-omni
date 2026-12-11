@@ -44,18 +44,16 @@ struct VoiceView: View {
                     }
 
                     if shouldShowLatestCard {
-                        if let latest = model.history.first {
-                            latestTranscriptCard(latest)
-                                .padding(.top, 56)
+                        if !model.history.isEmpty {
+                            recentNotesCard(Array(model.history.prefix(3)))
                         } else {
                             emptyTranscriptCard
-                                .padding(.top, 56)
                         }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, VoxtSpacing.sp4)
-                .padding(.bottom, 210)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 168)
             }
             .scrollDismissesKeyboard(.interactively)
 
@@ -81,76 +79,105 @@ struct VoiceView: View {
     // MARK: - Latest / Empty Transcript Card
 
     private var emptyTranscriptCard: some View {
-        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(L("Latest"))
-                    .voxtText(.caption)
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(theme.colors.textMuted.color)
                 Spacer()
                 Text(model.speechDisplayName)
-                    .voxtText(.caption)
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(theme.colors.textMuted.color)
             }
             Text(L("Tap below to record a voice note."))
-                .font(.system(size: 15, weight: .regular))
+                .font(.system(size: 14.5, weight: .regular))
                 .foregroundStyle(theme.colors.textSecondary.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 6)
+                .padding(.vertical, 2)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(theme.colors.elevatedCard.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
     }
 
-    private func latestTranscriptCard(_ latest: HistoryEntry) -> some View {
-        VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+    /// Compact hairline-divided list of the latest 1–3 voice notes.
+    private func recentNotesCard(_ items: [HistoryEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("Latest"))
-                    .voxtText(.caption)
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(theme.colors.textMuted.color)
-                Spacer()
-                Text(latest.date, style: .relative)
-                    .voxtText(.caption)
-                    .foregroundStyle(theme.colors.textMuted.color)
-            }
-            Text(latest.title.isEmpty ? latest.result : latest.title)
-                .font(.system(size: 15.5, weight: .regular))
-                .lineSpacing(3)
-                .foregroundStyle(theme.colors.textPrimary.color)
-                .lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: VoxtSpacing.sp2) {
-                VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
-                    Clipboard.copy(latest.result)
-                }
                 Spacer()
                 Button(action: onOpenHistory) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Text(L("History"))
-                            .voxtText(.caption)
+                            .font(.system(size: 11.5, weight: .medium))
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 9.5, weight: .semibold))
                     }
                     .foregroundStyle(theme.colors.textSecondary.color)
                 }
                 .buttonStyle(.plain)
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                Divider()
+                    .padding(.leading, 14)
+
+                HStack(alignment: .top, spacing: 10) {
+                    NavigationLink {
+                        HistoryDetail(model: model, entry: item)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title.isEmpty ? item.result : item.title)
+                                .font(.system(size: 14.5, weight: index == 0 ? .medium : .regular))
+                                .lineSpacing(2)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                                .lineLimit(index == 0 ? 3 : 2)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            HStack(spacing: 6) {
+                                Text(item.feature.label)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                                Text(item.date, style: .relative)
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                                if model.hasAudio(for: item) {
+                                    Image(systemName: "waveform")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(theme.colors.textMuted.color)
+                                }
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
+                        Clipboard.copy(item.result)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(theme.colors.elevatedCard.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
     }
@@ -285,7 +312,7 @@ struct VoiceView: View {
                 .padding(.horizontal, VoxtSpacing.gutter)
                 .padding(.vertical, VoxtSpacing.sp2)
             } else {
-                VStack(spacing: 16) {
+                VStack(spacing: 11) {
                     activeStatusPill
 
                     if !session.isBusy {
@@ -310,14 +337,14 @@ struct VoiceView: View {
                         )
                     }
 
-                    VoxtGlassContainer(spacing: 14) {
+                    VoxtGlassContainer(spacing: 12) {
                         switch session.state {
                         case .recording:
                             HStack(spacing: VoxtSpacing.sp3) {
                                 VoxtIconButton(
                                     symbol: "xmark",
                                     style: .glass,
-                                    diameter: 48,
+                                    diameter: 44,
                                     accessibilityLabel: L("Cancel")
                                 ) {
                                     VoxtHaptics.lightImpact()
@@ -327,8 +354,8 @@ struct VoiceView: View {
 
                                 VoxtVoiceCaptureCapsule(
                                     mode: .recording(levels: session.levels, level: session.level),
-                                    width: 216,
-                                    height: 58,
+                                    width: 204,
+                                    height: 54,
                                     accessibilityLabel: L("Stop recording")
                                 ) {
                                     VoxtHaptics.mediumImpact()
@@ -336,7 +363,7 @@ struct VoiceView: View {
                                 }
                                 .accessibilityIdentifier("voice.record")
 
-                                Color.clear.frame(width: 48, height: 48)
+                                Color.clear.frame(width: 44, height: 44)
                             }
 
                         case .starting, .recognizing, .composing:
@@ -344,7 +371,7 @@ struct VoiceView: View {
                                 VoxtIconButton(
                                     symbol: "xmark",
                                     style: .glass,
-                                    diameter: 48,
+                                    diameter: 44,
                                     accessibilityLabel: L("Cancel")
                                 ) {
                                     VoxtHaptics.lightImpact()
@@ -354,15 +381,15 @@ struct VoiceView: View {
 
                                 VoxtVoiceCaptureCapsule(
                                     mode: .processing(label: processingShortLabel),
-                                    width: 216,
-                                    height: 58,
+                                    width: 204,
+                                    height: 54,
                                     accessibilityLabel: L("Cancel")
                                 ) {
                                     session.cancel()
                                 }
                                 .accessibilityIdentifier("voice.record")
 
-                                Color.clear.frame(width: 48, height: 48)
+                                Color.clear.frame(width: 44, height: 44)
                             }
 
                         case .idle, .done, .failed:
@@ -371,20 +398,20 @@ struct VoiceView: View {
                                 VoxtHaptics.mediumImpact()
                                 Task { await session.start() }
                             } label: {
-                                HStack(spacing: 10) {
+                                HStack(spacing: 8) {
                                     Image(systemName: "mic.fill")
-                                        .font(.system(size: 17.5, weight: .semibold))
-                                    Text(idleMicLabel)
                                         .font(.system(size: 16, weight: .semibold))
+                                    Text(idleMicLabel)
+                                        .font(.system(size: 15.5, weight: .semibold))
                                 }
                                 .foregroundStyle(theme.colors.onInk.color)
-                                .padding(.horizontal, 44)
-                                .frame(minWidth: 244, minHeight: 62)
+                                .padding(.horizontal, 32)
+                                .frame(minWidth: 208, minHeight: 52)
                                 .background(Capsule().fill(theme.colors.ink.color))
                                 .shadow(
-                                    color: .black.opacity(theme.isDark ? 0.44 : 0.14),
-                                    radius: 16,
-                                    y: 8
+                                    color: .black.opacity(theme.isDark ? 0.36 : 0.14),
+                                    radius: 12,
+                                    y: 5
                                 )
                             }
                             .buttonStyle(.plain)
@@ -395,9 +422,9 @@ struct VoiceView: View {
                     .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: session.state)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, VoxtSpacing.gutter)
-                .padding(.top, VoxtSpacing.sp2)
-                .padding(.bottom, 28)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 12)
             }
         }
     }

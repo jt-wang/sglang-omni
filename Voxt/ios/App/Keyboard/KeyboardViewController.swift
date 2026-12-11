@@ -15,9 +15,12 @@ final class KeyboardViewController: UIInputViewController {
     private var model: KeyboardModel?
     private var hostingController: UIHostingController<KeyboardView>?
     private var lastFullAccess = false
+    private var lastReturnKeyTitle: String?
+    private var lastReturnKeyProminent = false
 
     override func loadView() {
         inputView = KeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
+        hasDictationKey = true
     }
 
     override func viewDidLoad() {
@@ -28,13 +31,16 @@ final class KeyboardViewController: UIInputViewController {
         let model = KeyboardModel(channel: channel, input: input, openApp: { [weak self] in self?.openApp($0) })
         self.model = model
 
-        let host = UIHostingController(rootView: makeRootView(model: model))
+        let returnKey = resolvedReturnKey()
+        lastReturnKeyTitle = returnKey.title
+        lastReturnKeyProminent = returnKey.prominent
+        let host = UIHostingController(rootView: makeRootView(model: model, returnKey: returnKey))
         host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
         view.addSubview(host.view)
 
-        let height = view.heightAnchor.constraint(equalToConstant: 274)
+        let height = view.heightAnchor.constraint(equalToConstant: 248)
         height.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -49,7 +55,12 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        refreshHostView()
+        hasDictationKey = true
+        refreshHostView(force: false)
+        // Always re-attach observers and polling on every viewWillAppear:
+        // iOS reuses the UIHostingController across keyboard show/hide cycles,
+        // so SwiftUI's .onAppear does not fire again after the first presentation.
+        model?.appear()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -60,7 +71,7 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         model?.fieldChanged()
-        refreshHostView()
+        refreshHostView(force: false)
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
@@ -68,20 +79,27 @@ final class KeyboardViewController: UIInputViewController {
         model?.fieldChanged()
     }
 
-    private func refreshHostView() {
+    private func refreshHostView(force: Bool) {
+        var modelReplaced = false
         if hasFullAccess != lastFullAccess, let oldModel = model {
             lastFullAccess = hasFullAccess
             oldModel.disappear()
             let input = ProxyInput(controller: self)
             let channel = hasFullAccess ? DictationChannel.shared() : nil
             model = KeyboardModel(channel: channel, input: input, openApp: { [weak self] in self?.openApp($0) })
+            modelReplaced = true
         }
         guard let model else { return }
-        hostingController?.rootView = makeRootView(model: model)
+        let returnKey = resolvedReturnKey()
+        guard force || modelReplaced || returnKey.title != lastReturnKeyTitle || returnKey.prominent != lastReturnKeyProminent else {
+            return
+        }
+        lastReturnKeyTitle = returnKey.title
+        lastReturnKeyProminent = returnKey.prominent
+        hostingController?.rootView = makeRootView(model: model, returnKey: returnKey)
     }
 
-    private func makeRootView(model: KeyboardModel) -> KeyboardView {
-        let returnKey = resolvedReturnKey()
+    private func makeRootView(model: KeyboardModel, returnKey: (title: String?, prominent: Bool)) -> KeyboardView {
         return KeyboardView(
             model: model,
             showsNextKeyboard: needsInputModeSwitchKey,

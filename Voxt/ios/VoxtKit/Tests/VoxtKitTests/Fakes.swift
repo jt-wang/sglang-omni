@@ -114,6 +114,7 @@ final class FakeSpeech: SpeechEngine, @unchecked Sendable {
 
 final class FakeCore: CoreService, @unchecked Sendable {
     var answer = ProcessResult(text: "done", latencyMillis: 1)
+    var speechText = "remote"
     var error: Error?
     /// When set, process waits until the task is cancelled.
     var hang = false
@@ -141,7 +142,7 @@ final class FakeCore: CoreService, @unchecked Sendable {
 
     func transcribe(_ request: SpeechRequest) async throws -> SpeechResult {
         lock.withLock { receivedSpeech.append(request) }
-        return SpeechResult(text: "remote", latencyMillis: 1)
+        return SpeechResult(text: speechText, latencyMillis: 1)
     }
 
     func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }

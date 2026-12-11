@@ -364,10 +364,19 @@ public struct KeyboardView: View {
             }
 
         case .speak:
-            Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(theme.colors.textSecondary.color)
-                .frame(minHeight: 26)
+            if let recovered = model.recoveryText {
+                VoxtKeyPill(K("Copy last result"), symbol: "doc.on.doc") {
+                    #if os(iOS)
+                    UIPasteboard.general.string = recovered
+                    #endif
+                    model.dismissRecovery()
+                }
+            } else {
+                Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(minHeight: 26)
+            }
         }
     }
 

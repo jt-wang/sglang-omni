@@ -50,9 +50,16 @@ private struct VoxtGroupedSurfaceModifier: ViewModifier {
     @Environment(\.voxtTheme) private var theme
 
     func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .scrollContentBackground(.hidden)
+            .listSectionSpacing(.compact)
+            .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+        #else
         content
             .scrollContentBackground(.hidden)
             .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+        #endif
     }
 }
 

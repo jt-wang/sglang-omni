@@ -482,14 +482,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     static func configurationChangeAction(running: Bool, startedAt: TimeInterval?, now: TimeInterval,
                                           grace: TimeInterval = startupRouteChangeGrace) -> ConfigurationChangeAction {
-        guard running else { return .rearmHeld }
-        if let startedAt {
-            let elapsed = now - startedAt
-            if elapsed >= 0, elapsed <= grace {
-                return .rearmRecording
-            }
-        }
-        return .interruptRecording
+        // Always attempt to re-arm an active recording across route/configuration changes
+        // (Bluetooth handoff, lock screen, system notification) so long voice notes never cut off;
+        // handleConfigurationChange falls back to notifyInterrupted() if re-arming throws.
+        return running ? .rearmRecording : .rearmHeld
     }
 
     private func notifyInterrupted() {

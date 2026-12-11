@@ -15,9 +15,11 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     /// Why the result is the speech as recognised, when it is.
     public var warning: String
     public var seconds: Double
+    /// Saved raw audio ID in `TakeStore`, allowing playback and re-transcription with another model.
+    public var audioID: UUID?
 
     public init(id: UUID = UUID(), date: Date = Date(), feature: Feature, speech: String, source: String = "",
-                result: String, title: String = "", warning: String = "", seconds: Double = 0) {
+                result: String, title: String = "", warning: String = "", seconds: Double = 0, audioID: UUID? = nil) {
         self.id = id
         self.date = date
         self.feature = feature
@@ -27,6 +29,21 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         self.title = title
         self.warning = warning
         self.seconds = seconds
+        self.audioID = audioID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        date = try values.decode(Date.self, forKey: .date)
+        feature = try values.decode(Feature.self, forKey: .feature)
+        speech = try values.decode(String.self, forKey: .speech)
+        source = try values.decode(String.self, forKey: .source)
+        result = try values.decode(String.self, forKey: .result)
+        title = try values.decode(String.self, forKey: .title)
+        warning = try values.decode(String.self, forKey: .warning)
+        seconds = try values.decode(Double.self, forKey: .seconds)
+        audioID = try values.decodeIfPresent(UUID.self, forKey: .audioID)
     }
 }
 
@@ -77,6 +94,17 @@ public final class HistoryStore: @unchecked Sendable {
             list.insert(entry, at: 0)
             if list.count > limit {
                 list.removeLast(list.count - limit)
+            }
+        }
+    }
+
+    @discardableResult
+    public func replace(_ entry: HistoryEntry) throws -> [HistoryEntry] {
+        try update { list in
+            if let idx = list.firstIndex(where: { $0.id == entry.id }) {
+                list[idx] = entry
+            } else {
+                list.insert(entry, at: 0)
             }
         }
     }

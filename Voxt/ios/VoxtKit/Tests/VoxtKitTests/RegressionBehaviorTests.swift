@@ -3,6 +3,7 @@ import Testing
 @testable import VoxtBridge
 @testable import VoxtKeyboard
 @testable import VoxtKit
+@testable import VoxtUI
 
 /// Regression tests covering real-device crash & hang paths discovered in WANG-309:
 /// - DarwinObservation concurrent deallocation safety
@@ -246,6 +247,77 @@ import Testing
         await #expect(throws: RecorderError.self) {
             try await badRecorder.start(onLevel: { _ in }, onInterrupted: {})
         }
+    }
+
+    @Test func appleSpeechSplitsLongRecordingsAtQuietPausesWithoutSampleLoss() {
+        let rate = Recording.sampleRate
+        // Build a 100-second recording with a 0.5s quiet pause around 42.0s and 85.0s.
+        var samples = Array(repeating: Float(0.35), count: 100 * rate)
+        for i in (42 * rate)..<(42 * rate + rate / 2) { samples[i] = 0.001 }
+        for i in (85 * rate)..<(85 * rate + rate / 2) { samples[i] = 0.001 }
+
+        let chunks = AppleSpeechEngine.splitChunks(Recording(samples: samples))
+        #expect(chunks.count == 3)
+        #expect(chunks.allSatisfy { $0.duration <= AppleSpeechEngine.maxChunkSeconds + 0.01 })
+        #expect(chunks.map(\.samples.count).reduce(0, +) == samples.count)
+        // First cut should land inside the 42.0..42.5s quiet window rather than slicing mid-speech at 45s.
+        #expect(chunks[0].duration >= 41.9 && chunks[0].duration <= 42.6)
+
+        // Short recordings stay untouched as a single chunk.
+        let short = Recording(samples: Array(repeating: 0.2, count: 10 * rate))
+        #expect(AppleSpeechEngine.splitChunks(short).count == 1)
+
+        // Joining respects CJK vs space-delimited languages.
+        #expect(AppleSpeechEngine.joinTranscriptParts(["第一段。", "第二段。"], language: "zh") == "第一段。第二段。")
+        #expect(AppleSpeechEngine.joinTranscriptParts(["First part.", "Second part."], language: "en") == "First part. Second part.")
+    }
+
+    @MainActor @Test func archivedAudioSurvivesDeliverySupportsRetranscribeAndDeletesWithHistory() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-archive-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let core = FakeCore()
+        core.answer = ProcessResult(text: "initial clean", title: "Initial", latencyMillis: 1)
+        let recorder = FakeRecorder()
+        let model = AppModel(
+            core: core,
+            keys: MemoryKeyStore(),
+            recorder: recorder,
+            directory: dir,
+            microphoneAllowed: { true }
+        )
+        // Use remote speech engine via FakeCore so retranscribeHistory exercises the full pipeline.
+        model.settings.speech.engine = .remote
+        core.speechText = "first pass transcript"
+
+        await model.session.start()
+        model.session.stop()
+        await model.session.settled()
+
+        let first = try #require(model.history.first)
+        let audioID = try #require(first.audioID)
+        #expect(model.hasAudio(for: first))
+        #expect(model.unsent.isEmpty, "archived audio must not appear in Not sent")
+        let wav = try #require(model.exportAudioWAV(for: first))
+        defer { try? FileManager.default.removeItem(at: wav) }
+        #expect((try Data(contentsOf: wav)).count > 44)
+
+        // Switch models and re-transcribe the exact saved audio.
+        core.speechText = "better model transcript"
+        core.answer = ProcessResult(text: "upgraded summary", title: "Upgraded", latencyMillis: 1)
+        let updated = try await model.retranscribeHistory(first)
+        #expect(updated.id == first.id && updated.speech == "better model transcript" && updated.result == "upgraded summary")
+        #expect(model.history.first?.result == "upgraded summary")
+
+        // Re-process existing text with a different LLM answer without touching audio.
+        core.answer = ProcessResult(text: "reprocessed llm text", title: "LLM", latencyMillis: 1)
+        let llmUpdated = try await model.reprocessHistoryText(updated)
+        #expect(llmUpdated.result == "reprocessed llm text" && llmUpdated.speech == "better model transcript")
+
+        // Deleting the history entry cleans up the archived PCM file from disk.
+        model.deleteHistory([first.id])
+        #expect(model.history.isEmpty)
+        #expect(!model.takes.hasAudio(audioID))
     }
 }
 

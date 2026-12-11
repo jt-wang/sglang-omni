@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import VoxtDesign
 import VoxtKit
@@ -96,7 +97,7 @@ struct HistoryView: View {
                         Section {
                             ForEach(filteredHistory) { entry in
                                 NavigationLink {
-                                    HistoryDetail(entry: entry)
+                                    HistoryDetail(model: model, entry: entry)
                                 } label: {
                                     VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
                                         HStack {
@@ -177,15 +178,29 @@ struct HistoryView: View {
         case .cancelled: return L("Cancelled")
         case .interrupted: return L("Interrupted")
         case .failed: return take.problem?.message ?? ""
-        case .recording: return ""
+        case .recording, .archived: return ""
         }
     }
 }
 
 struct HistoryDetail: View {
-    var entry: HistoryEntry
+    @ObservedObject var model: AppModel
+    @State private var entry: HistoryEntry
+    @StateObject private var player = HistoryAudioPlayer()
+    @State private var rerunning = false
+    @State private var rerunError: String?
+    @State private var exportedAudioURL: URL?
     @Environment(\.locale) private var locale
     @Environment(\.voxtTheme) private var theme
+
+    init(model: AppModel, entry: HistoryEntry) {
+        self.model = model
+        _entry = State(initialValue: entry)
+    }
+
+    private var hasSavedAudio: Bool {
+        model.hasAudio(for: entry)
+    }
 
     var body: some View {
         List {
@@ -208,6 +223,85 @@ struct HistoryDetail: View {
                 }
                 .padding(.top, VoxtSpacing.sp1)
             }
+
+            if hasSavedAudio || !entry.speech.isEmpty {
+                Section {
+                    if hasSavedAudio {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            Button {
+                                togglePlayback()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: player.isPlaying ? "stop.fill" : "play.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(player.isPlaying ? L("Stop") : L("Play recording"))
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                }
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .compact))
+
+                            Spacer()
+
+                            Text(L("%.1f s", entry.seconds))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+
+                            if let audioURL = exportedAudioURL {
+                                ShareLink(item: audioURL) {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .buttonStyle(.voxt(.subtle, size: .compact))
+                                .accessibilityLabel(L("Share audio"))
+                            }
+                        }
+                    }
+
+                    if rerunning {
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            ProgressView()
+                                .tint(theme.colors.ink.color)
+                                .controlSize(.small)
+                            Text(L("Processing with current models…"))
+                                .voxtText(.callout)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    } else {
+                        if hasSavedAudio {
+                            Button {
+                                Task { await rerunAudio() }
+                            } label: {
+                                Label(L("Re-transcribe with current models"), systemImage: "waveform.badge.magnifyingglass")
+                                    .voxtText(.callout)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                            }
+                        }
+                        if !entry.speech.isEmpty || !entry.result.isEmpty {
+                            Button {
+                                Task { await rerunText() }
+                            } label: {
+                                Label(L("Re-process text with current LLM"), systemImage: "sparkles")
+                                    .voxtText(.callout)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                            }
+                        }
+                    }
+
+                    if let rerunError {
+                        VoxtNotice(tone: .warning, message: rerunError)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+                } header: {
+                    VoxtSectionHeader(L("Recording & re-run"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("Uses %@ and %@. Switch models in Settings anytime to re-run this recording.", model.speechDisplayName, model.llmDisplayName))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+            }
+
             if !entry.warning.isEmpty {
                 Section {
                     VoxtNotice(tone: .warning, message: entry.warning)
@@ -259,5 +353,89 @@ struct HistoryDetail: View {
         .voxtGroupedSurface()
         .navigationTitle(entry.feature.label)
         .inlineTitle()
+        .onAppear {
+            if hasSavedAudio && exportedAudioURL == nil {
+                exportedAudioURL = model.exportAudioWAV(for: entry)
+            }
+        }
+        .onDisappear {
+            player.stop()
+        }
+    }
+
+    private func togglePlayback() {
+        if player.isPlaying {
+            player.stop()
+            return
+        }
+        if exportedAudioURL == nil {
+            exportedAudioURL = model.exportAudioWAV(for: entry)
+        }
+        guard let url = exportedAudioURL else { return }
+        do {
+            try player.play(url: url)
+            rerunError = nil
+        } catch {
+            rerunError = error.localizedDescription
+        }
+    }
+
+    private func rerunAudio() async {
+        player.stop()
+        rerunning = true
+        rerunError = nil
+        defer { rerunning = false }
+        do {
+            entry = try await model.retranscribeHistory(entry)
+        } catch {
+            rerunError = error.localizedDescription
+        }
+    }
+
+    private func rerunText() async {
+        rerunning = true
+        rerunError = nil
+        defer { rerunning = false }
+        do {
+            entry = try await model.reprocessHistoryText(entry)
+        } catch {
+            rerunError = error.localizedDescription
+        }
+    }
+}
+
+@MainActor
+private final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published private(set) var isPlaying = false
+    private var audioPlayer: AVAudioPlayer?
+
+    func play(url: URL) throws {
+        stop()
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
+        #endif
+        let player = try AVAudioPlayer(contentsOf: url)
+        player.delegate = self
+        player.prepareToPlay()
+        guard player.play() else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        audioPlayer = player
+        isPlaying = true
+    }
+
+    func stop() {
+        audioPlayer?.stop()
+        audioPlayer = nil
+        isPlaying = false
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor [weak self] in
+            self?.isPlaying = false
+            self?.audioPlayer = nil
+        }
     }
 }

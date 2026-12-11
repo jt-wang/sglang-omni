@@ -161,7 +161,6 @@
 "Ready" = "Ready";
 "Off" = "Off";
 "On" = "On";
-"Auto" = "Auto";
 "Raw" = "Raw";
 "API address" = "API address";
 "Saved" = "Saved";
@@ -177,3 +176,11 @@
 "Sync now" = "Sync now";
 "Syncing…" = "Syncing…";
 "No matching settings." = "No matching settings.";
+"Stop" = "Stop";
+"Play recording" = "Play recording";
+"Share audio" = "Share audio";
+"Processing with current models…" = "Processing with current models…";
+"Re-transcribe with current models" = "Re-transcribe with current models";
+"Re-process text with current LLM" = "Re-process text with current LLM";
+"Recording & re-run" = "Recording & re-run";
+"Uses %@ and %@. Switch models in Settings anytime to re-run this recording." = "Uses %@ and %@. Switch models in Settings anytime to re-run this recording.";

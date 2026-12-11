@@ -143,27 +143,27 @@ public struct VoxtSettingRow: View {
                 VoxtIconBadge(symbol)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1.5) {
                 Text(title)
-                    .voxtText(.body)
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(theme.colors.textPrimary.color)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .voxtText(.caption)
+                        .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(theme.colors.textSecondary.color)
-                        .lineLimit(2)
+                        .lineLimit(1)
                 }
             }
 
             Spacer(minLength: VoxtSpacing.sp2)
 
             if let value, !value.isEmpty {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if let statusActive {
                         VoxtStatusDot(active: statusActive)
                     }
                     Text(value)
-                        .voxtText(.callout)
+                        .font(.system(size: 13.5, weight: .regular))
                         .foregroundStyle(theme.colors.textSecondary.color)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -172,7 +172,6 @@ public struct VoxtSettingRow: View {
                 VoxtStatusDot(active: statusActive)
             }
         }
-        .padding(.vertical, 2)
     }
 }
 

@@ -161,7 +161,6 @@
 "Ready" = "已就绪";
 "Off" = "已关闭";
 "On" = "已开启";
-"Auto" = "自动";
 "Raw" = "原文";
 "API address" = "API 地址";
 "Saved" = "已保存";
@@ -177,3 +176,11 @@
 "Sync now" = "立即同步";
 "Syncing…" = "正在同步…";
 "No matching settings." = "没有匹配的设置项。";
+"Stop" = "停止";
+"Play recording" = "播放录音";
+"Share audio" = "分享音频";
+"Processing with current models…" = "正在用当前模型处理…";
+"Re-transcribe with current models" = "用当前模型重新转录";
+"Re-process text with current LLM" = "用当前语言模型重新整理";
+"Recording & re-run" = "录音与重跑";
+"Uses %@ and %@. Switch models in Settings anytime to re-run this recording." = "当前使用 %@ 与 %@。随时可在设置中切换模型后重跑此录音。";
