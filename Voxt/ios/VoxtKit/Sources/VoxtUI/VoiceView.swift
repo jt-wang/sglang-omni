@@ -157,13 +157,10 @@ struct VoiceView: View {
                 Button(action: onOpenSettings) {
                     VoxtCard(surface: .outlined, padding: VoxtSpacing.sp3) {
                         HStack(spacing: VoxtSpacing.sp3) {
-                            VoxtIconBadge("key")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L("Add the API key in Settings → Language models."))
-                                    .voxtText(.footnote)
-                                    .foregroundStyle(theme.colors.textPrimary.color)
-                                    .multilineTextAlignment(.leading)
-                            }
+                            Text(L("Add the API key in Settings → Language models."))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                                .multilineTextAlignment(.leading)
                             Spacer(minLength: VoxtSpacing.sp2)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 12, weight: .semibold))
@@ -178,7 +175,7 @@ struct VoiceView: View {
                 VoxtCard(surface: .filled, padding: VoxtSpacing.sp4) {
                     VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
                         HStack {
-                            VoxtBadge(L("Latest"), symbol: latest.feature.symbol)
+                            VoxtBadge(L("Latest"))
                             Spacer()
                             Text(latest.date, style: .relative)
                                 .voxtText(.caption)
@@ -206,14 +203,6 @@ struct VoiceView: View {
                         }
                     }
                 }
-            } else {
-                VStack(spacing: VoxtSpacing.sp2) {
-                    HStack(spacing: VoxtSpacing.sp2) {
-                        VoxtActionChip(model.speechDisplayName, symbol: "waveform", style: .subtle)
-                        VoxtActionChip(model.llmDisplayName, symbol: "sparkles", style: .subtle)
-                    }
-                }
-                .padding(.top, VoxtSpacing.sp6)
             }
         }
     }

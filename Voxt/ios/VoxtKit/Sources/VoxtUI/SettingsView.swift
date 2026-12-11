@@ -14,14 +14,14 @@ struct SettingsView: View {
             Section {
                 HStack(spacing: VoxtSpacing.sp2) {
                     VoxtSummaryTile(
-                        label: L("Models"),
-                        value: model.llmDisplayName,
-                        active: model.llmReady
-                    )
-                    VoxtSummaryTile(
                         label: L("Speech model"),
                         value: model.speechDisplayName,
                         active: true
+                    )
+                    VoxtSummaryTile(
+                        label: L("Language models"),
+                        value: model.llmDisplayName,
+                        active: model.llmReady
                     )
                     VoxtSummaryTile(
                         label: L("Keyboard"),
@@ -35,28 +35,28 @@ struct SettingsView: View {
 
             Section {
                 NavigationLink {
-                    LanguageModelSettings(model: model)
-                } label: {
-                    VoxtSettingRow(
-                        symbol: "sparkles",
-                        title: L("Language models"),
-                        value: llmRowValue,
-                        statusActive: model.llmReady
-                    )
-                }
-                .accessibilityIdentifier("settings.languageModels")
-
-                NavigationLink {
                     SpeechSettings(model: model)
                 } label: {
                     VoxtSettingRow(
-                        symbol: "waveform",
                         title: L("Speech models"),
+                        subtitle: L("Turns your voice into text"),
                         value: model.speechDisplayName,
                         statusActive: true
                     )
                 }
                 .accessibilityIdentifier("settings.speechModels")
+
+                NavigationLink {
+                    LanguageModelSettings(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Language models"),
+                        subtitle: L("Cleans up, translates, and rewrites text"),
+                        value: llmRowValue,
+                        statusActive: model.llmReady
+                    )
+                }
+                .accessibilityIdentifier("settings.languageModels")
             } header: {
                 VoxtSectionHeader(L("Models"))
                     .textCase(nil)
@@ -67,7 +67,6 @@ struct SettingsView: View {
                     FeatureSettingsView(title: L("Transcribe"), feature: $model.settings.transcribe, structure: true)
                 } label: {
                     VoxtSettingRow(
-                        symbol: "text.bubble",
                         title: L("Transcribe"),
                         value: transcribeSummary
                     )
@@ -77,7 +76,6 @@ struct SettingsView: View {
                     TranslateSettings(model: model)
                 } label: {
                     VoxtSettingRow(
-                        symbol: "globe",
                         title: L("Translate"),
                         value: model.languageName(model.settings.translate.targetLanguage)
                     )
@@ -87,7 +85,6 @@ struct SettingsView: View {
                     FeatureSettingsView(title: L("Rewrite"), feature: $model.settings.rewrite, structure: false)
                 } label: {
                     VoxtSettingRow(
-                        symbol: "wand.and.stars",
                         title: L("Rewrite"),
                         value: model.settings.rewrite.cleanup ? L("Clean up speech") : L("Raw")
                     )
@@ -98,24 +95,16 @@ struct SettingsView: View {
             }
 
             Section {
-                Picker(selection: $model.settings.general.language) {
+                Picker(L("App language"), selection: $model.settings.general.language) {
                     Text(L("Same as this iPhone")).tag("")
                     ForEach(AppLocalization.supported, id: \.self) { tag in
                         Text(AppLocalization.displayName(tag)).tag(tag)
-                    }
-                } label: {
-                    HStack(spacing: VoxtSpacing.sp3) {
-                        VoxtIconBadge("character.book.closed")
-                        Text(L("App language"))
-                            .voxtText(.body)
-                            .foregroundStyle(theme.colors.textPrimary.color)
                     }
                 }
                 .accessibilityIdentifier("settings.appLanguage")
 
                 LanguagePicker(
                     model: model,
-                    symbol: "globe.asia.australia",
                     title: L("Main language"),
                     code: $model.settings.general.mainLanguage,
                     automatic: true
@@ -125,7 +114,6 @@ struct SettingsView: View {
                     OtherLanguages(model: model)
                 } label: {
                     VoxtSettingRow(
-                        symbol: "textformat.abc",
                         title: L("Other languages I speak"),
                         value: model.settings.general.otherLanguages.isEmpty
                             ? nil
@@ -142,7 +130,6 @@ struct SettingsView: View {
                     DictionarySettings(model: model)
                 } label: {
                     VoxtSettingRow(
-                        symbol: "book.closed",
                         title: L("Dictionary"),
                         value: dictionarySummary
                     )
@@ -152,7 +139,6 @@ struct SettingsView: View {
                     SnippetSettings(model: model)
                 } label: {
                     VoxtSettingRow(
-                        symbol: "text.quote",
                         title: L("Snippets"),
                         value: model.settings.snippets.isEmpty ? nil : "\(model.settings.snippets.count)"
                     )
@@ -167,7 +153,6 @@ struct SettingsView: View {
                     KeyboardSettings(model: model)
                 } label: {
                     VoxtSettingRow(
-                        symbol: "keyboard",
                         title: L("Voxt keyboard"),
                         value: model.keyboardActive ? L("Ready") : (model.settings.keyboard.ready ? L("Auto") : L("Off")),
                         statusActive: model.keyboardActive
@@ -180,19 +165,11 @@ struct SettingsView: View {
             }
 
             Section {
-                HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
-                    Image(systemName: "lock.shield")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                        .padding(.top, 2)
-                        .accessibilityHidden(true)
-
-                    Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
-                        .voxtText(.footnote)
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 2)
+                Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 2)
             }
 
             #if DEBUG
@@ -201,7 +178,6 @@ struct SettingsView: View {
                     VoxtDesignCatalogView()
                 } label: {
                     VoxtSettingRow(
-                        symbol: "square.grid.2x2",
                         title: "VoxtDesign",
                         value: "Catalog"
                     )
@@ -616,7 +592,7 @@ struct TranslateSettings: View {
     var body: some View {
         Form {
             Section {
-                LanguagePicker(model: model, symbol: nil, title: L("Translate into"), code: $model.settings.translate.targetLanguage, automatic: false)
+                LanguagePicker(model: model, title: L("Translate into"), code: $model.settings.translate.targetLanguage, automatic: false)
                 Toggle(L("Clean up speech"), isOn: $model.settings.translate.cleanup)
             }
             PromptSection(prompt: $model.settings.translate.prompt)
@@ -648,29 +624,16 @@ struct PromptSection: View {
 
 struct LanguagePicker: View {
     @ObservedObject var model: AppModel
-    var symbol: String?
     var title: String
     @Binding var code: String
     var automatic: Bool
-    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
-        Picker(selection: $code) {
+        Picker(title, selection: $code) {
             if automatic {
                 Text(L("Same as this iPhone")).tag("")
             }
             ForEach(model.languages) { Text($0.displayName(chinese: showsChinese)).tag($0.code) }
-        } label: {
-            if let symbol {
-                HStack(spacing: VoxtSpacing.sp3) {
-                    VoxtIconBadge(symbol)
-                    Text(title)
-                        .voxtText(.body)
-                        .foregroundStyle(theme.colors.textPrimary.color)
-                }
-            } else {
-                Text(title)
-            }
         }
     }
 }
