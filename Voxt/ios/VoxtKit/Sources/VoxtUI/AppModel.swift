@@ -29,6 +29,8 @@ public final class AppModel: ObservableObject {
     /// Optional desktop sync backend (dictionary, snippets, preferences). Nil when standalone.
     public let syncProvider: SettingsSyncProvider?
     @Published public private(set) var syncStatus: VoxtSyncStatus = .localOnly
+    /// True when the Voxt keyboard extension is enabled in iOS Settings → Keyboards.
+    @Published public private(set) var isKeyboardAddedInSystem = false
     @Published public private(set) var history: [HistoryEntry] = []
     /// Takes whose text has not been delivered.
     @Published public private(set) var unsent: [Take] = []
@@ -101,11 +103,31 @@ public final class AppModel: ObservableObject {
                         channel: DictationChannel.shared(), microphoneAllowed: { await MicRecorder.requestPermission() })
     }
 
-    /// The app came to the screen: turns the keyboard's session on when the
-    /// user opted into Ready when Voxt opens in Settings → Voxt keyboard.
+    /// The app came to the screen: refreshes system keyboard detection and turns
+    /// the keyboard's session on when opted into Ready when Voxt opens.
     public func readyKeyboard() async {
+        refreshKeyboardInstallation()
         guard settings.keyboard.ready else { return }
         await dictation?.activate()
+    }
+
+    /// Activates the background keyboard dictation session now and remembers
+    /// the opt-in for future foreground launches.
+    public func activateKeyboardNow() async {
+        settings.keyboard.ready = true
+        saveNow()
+        await dictation?.activate()
+    }
+
+    /// Checks whether the Voxt keyboard extension is listed in iOS's active keyboard list.
+    public func refreshKeyboardInstallation() {
+        #if os(iOS)
+        let bundlePrefix = (Bundle.main.bundleIdentifier ?? "io.jingtao.voxtmobile") + "."
+        let installed = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") ?? []
+        isKeyboardAddedInSystem = installed.contains { $0.hasPrefix(bundlePrefix) }
+        #else
+        isKeyboardAddedInSystem = false
+        #endif
     }
 
     /// Turns the keyboard's session off and disables auto-ready on future

@@ -79,7 +79,7 @@ final class VoxtUITests: XCTestCase {
     }
 
     func test2TranslateTypedText() {
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 1).tap()
+        selectFeature(en: "Translate", zh: "翻译")
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         source.tap()
@@ -115,7 +115,7 @@ final class VoxtUITests: XCTestCase {
         snap("speech-remote")
 
         tab(0)
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 0).tap()
+        selectFeature(en: "Transcribe", zh: "转录")
         let record = app.buttons["voice.record"]
         startRecording(record)
         sleep(2)
@@ -238,8 +238,17 @@ final class VoxtUITests: XCTestCase {
 
     private func transcribeButton() -> XCUIElement {
         tab(0)
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 0).tap()
+        selectFeature(en: "Transcribe", zh: "转录")
         return app.buttons["voice.record"]
+    }
+
+    private func selectFeature(en: String, zh: String) {
+        let menu = app.buttons["voice.feature"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "voice feature menu should exist")
+        menu.tap()
+        let option = app.buttons[t(en, zh)].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5), "voice feature menu should offer \(en)")
+        option.tap()
     }
 
     private var retryButtons: XCUIElementQuery { app.buttons.matching(identifier: t("Retry", "重试")) }
@@ -273,7 +282,7 @@ final class VoxtUITests: XCTestCase {
 
     private func focusTranslateSource() -> XCUIElement {
         tab(0)
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 1).tap()
+        selectFeature(en: "Translate", zh: "翻译")
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5), "Translate should show the source editor")
         var keyboardShown = false
@@ -457,7 +466,7 @@ final class VoxtUITests: XCTestCase {
     }
 
     private func rewrite(source text: String?) {
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 2).tap()
+        selectFeature(en: "Rewrite", zh: "改写")
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         if let text {

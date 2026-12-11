@@ -150,22 +150,32 @@ public struct KeyboardView: View {
 
                 default:
                     let active = model.stage == .choosing ? model.choice : model.preferredChoice
-                    // Crisp, icon-free text segments keep the top bar airy and effortless to scan.
-                    VoxtSegmentedControl(
-                        options: [
-                            VoxtSegmentOption(.transcribe, title: K("Transcribe")),
-                            VoxtSegmentOption(.translate, title: K("Translate")),
-                        ],
-                        selection: Binding(
-                            get: { active },
-                            set: { newChoice in
-                                guard model.stage != .choosing else { return }
-                                model.select(newChoice)
-                            }
-                        ),
-                        style: .glass,
-                        isEnabled: model.stage != .choosing
-                    )
+                    // Whisper-light single glass toggle pill: 1 tap flips Transcribe ↔ Translate
+                    // right inside the chat you're typing in, without competing with the mic orb.
+                    Button {
+                        guard model.stage != .choosing else { return }
+                        VoxtHaptics.selection()
+                        model.select(active == .transcribe ? .translate : .transcribe)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(active == .translate ? K("Translate") : K("Transcribe"))
+                                .font(.system(size: 12.5, weight: active == .translate ? .semibold : .medium))
+                                .foregroundStyle(active == .translate ? theme.colors.onInk.color : theme.colors.textSecondary.color)
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(active == .translate ? theme.colors.onInk.color.opacity(0.75) : theme.colors.textMuted.color)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .voxtGlass(
+                            .regular,
+                            tint: active == .translate ? theme.colors.ink.color : nil,
+                            interactive: true,
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.stage == .choosing)
                     .voxtGlassID("kb.top", in: stageNamespace)
                 }
             }
@@ -451,30 +461,32 @@ public struct KeyboardView: View {
 
     private var offStage: some View {
         VStack(spacing: 10) {
-            Image(systemName: "mic")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(theme.colors.textSecondary.color)
-                .frame(width: 44, height: 44)
-                .voxtGlass(.regular, in: Circle())
-
-            Text(K("Open Voxt once to keep voice input ready in any app."))
-                .font(.system(size: 12.5))
-                .foregroundStyle(theme.colors.textSecondary.color)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .padding(.horizontal, VoxtSpacing.sp6)
-
             Button {
                 VoxtHaptics.mediumImpact()
                 model.activateApp()
             } label: {
-                HStack(spacing: 6) {
-                    Text(K("Open Voxt"))
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 11.5, weight: .bold))
+                ZStack {
+                    Circle()
+                        .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
+                        .frame(width: 96, height: 96)
+                        .opacity(0.65)
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(theme.colors.onInk.color)
+                        .frame(width: 80, height: 80)
+                        .voxtGlass(.regular, tint: theme.colors.ink.color, interactive: true, in: Circle())
                 }
             }
-            .buttonStyle(.voxt(.primary, size: .regular))
+            .buttonStyle(.plain)
+            .accessibilityLabel(K("Open Voxt"))
+
+            Text(K("Open Voxt once to keep voice input ready in any app."))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .multilineTextAlignment(.center)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, VoxtSpacing.sp5)
         }
     }
 
