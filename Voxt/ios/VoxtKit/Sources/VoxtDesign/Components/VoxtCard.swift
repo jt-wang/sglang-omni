@@ -1,16 +1,21 @@
 import SwiftUI
 
-/// Surface treatment for `VoxtCard`.
+/// Selectable surface treatment for `VoxtCard`.
 ///
-/// Mirrors desktop `Voxt/ui_tokens.go`: cards have a subtle fill OR a hairline border, never both.
-public enum VoxtCardSurface: Equatable, Sendable {
+/// Cards stay strictly in the content layer unless `.glass` is explicitly selected
+/// for a floating overlay control container.
+public enum VoxtCardSurface: Equatable, Sendable, CaseIterable {
     /// Quiet filled surface (`card` / `gray1`) with no outer stroke.
     case filled
     /// Transparent/canvas surface framed by a crisp hairline (`border`).
     case outlined
+    /// Crisp elevated monochrome card (`elevatedCard`) with subtle hairline for grouped content.
+    case elevated
+    /// Floating Liquid Glass surface (for overlay chrome only, never stacked over glass).
+    case glass
 }
 
-/// Quiet monochrome container for results, history cards, and grouped content.
+/// Quiet monochrome container for results, history cards, summaries, and grouped content.
 public struct VoxtCard<Content: View>: View {
     public var surface: VoxtCardSurface
     public var padding: CGFloat
@@ -33,37 +38,209 @@ public struct VoxtCard<Content: View>: View {
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content()
+        let inner = content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                if surface == .filled {
-                    shape.fill(theme.colors.card.color)
-                }
-            }
-            .overlay {
-                if surface == .outlined {
-                    shape.strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.standard)
-                }
-            }
+
+        switch surface {
+        case .filled:
+            inner.background(shape.fill(theme.colors.card.color))
+        case .outlined:
+            inner.overlay(shape.strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.standard))
+        case .elevated:
+            inner
+                .background(shape.fill(theme.colors.elevatedCard.color))
+                .overlay(shape.strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+        case .glass:
+            inner.voxtGlass(.regular, in: shape)
+        }
     }
 }
 
-/// Quiet, restrained section header (`sectionHeader` typography, secondary tone).
+/// Quiet, sentence-case section header (`sectionHeader` typography, secondary tone)
+/// with an optional trailing value or badge.
 public struct VoxtSectionHeader: View {
     public let title: String
+    public var trailing: String?
 
     @Environment(\.voxtTheme) private var theme
 
-    public init(_ title: String) {
+    public init(_ title: String, trailing: String? = nil) {
         self.title = title
+        self.trailing = trailing
     }
 
     public var body: some View {
-        Text(title)
-            .voxtText(.sectionHeader)
-            .foregroundStyle(theme.colors.textSecondary.color)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .voxtText(.sectionHeader)
+                .foregroundStyle(theme.colors.textSecondary.color)
+            Spacer(minLength: VoxtSpacing.sp2)
+            if let trailing, !trailing.isEmpty {
+                Text(trailing)
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textMuted.color)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Compact 28x28 monochrome SF Symbol badge used at the leading edge of settings rows.
+public struct VoxtIconBadge: View {
+    public let symbol: String
+    public var prominent: Bool
+
+    @Environment(\.voxtTheme) private var theme
+
+    public init(_ symbol: String, prominent: Bool = false) {
+        self.symbol = symbol
+        self.prominent = prominent
+    }
+
+    public var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(prominent ? theme.colors.onInk.color : theme.colors.textPrimary.color)
+            .frame(width: 28, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(prominent ? theme.colors.ink.color : theme.colors.control.color)
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+/// Settings navigation or value row with monochrome icon badge, title, optional subtitle,
+/// live trailing value preview, and optional monochrome status indicator.
+public struct VoxtSettingRow: View {
+    public let symbol: String
+    public let title: String
+    public var subtitle: String?
+    public var value: String?
+    public var statusActive: Bool?
+
+    @Environment(\.voxtTheme) private var theme
+
+    public init(
+        symbol: String,
+        title: String,
+        subtitle: String? = nil,
+        value: String? = nil,
+        statusActive: Bool? = nil
+    ) {
+        self.symbol = symbol
+        self.title = title
+        self.subtitle = subtitle
+        self.value = value
+        self.statusActive = statusActive
+    }
+
+    public var body: some View {
+        HStack(spacing: VoxtSpacing.sp3) {
+            VoxtIconBadge(symbol)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .voxtText(.body)
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .lineLimit(2)
+                }
+            }
+
+            Spacer(minLength: VoxtSpacing.sp2)
+
+            if let value, !value.isEmpty {
+                HStack(spacing: 6) {
+                    if let statusActive {
+                        VoxtStatusDot(active: statusActive)
+                    }
+                    Text(value)
+                        .voxtText(.callout)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            } else if let statusActive {
+                VoxtStatusDot(active: statusActive)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Compact glanceable tile for the Settings Readiness overview bar.
+public struct VoxtSummaryTile: View {
+    public let label: String
+    public let value: String
+    public var active: Bool
+
+    @Environment(\.voxtTheme) private var theme
+
+    public init(label: String, value: String, active: Bool) {
+        self.label = label
+        self.value = value
+        self.active = active
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                VoxtStatusDot(active: active)
+                Text(label)
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .lineLimit(1)
+            }
+            Text(value)
+                .voxtText(.callout)
+                .fontWeight(.semibold)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, VoxtSpacing.sp3)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: VoxtRadius.control, style: .continuous)
+                .fill(theme.colors.card.color)
+        )
+    }
+}
+
+/// Numbered monochrome step row for scannable setup flows (Keyboard setup, onboarding).
+public struct VoxtStepRow: View {
+    public let step: Int
+    public let text: String
+
+    @Environment(\.voxtTheme) private var theme
+
+    public init(step: Int, text: String) {
+        self.step = step
+        self.text = text
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+            Text("\(step)")
+                .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(theme.colors.onInk.color)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(theme.colors.ink.color))
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+
+            Text(text)
+                .voxtText(.callout)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -98,7 +275,7 @@ public struct VoxtBadge: View {
     }
 }
 
-/// Restrained empty state: one glyph, one short line, optional single action.
+/// Restrained empty state: one monochrome glyph, one short line, optional single action.
 public struct VoxtEmptyState<Action: View>: View {
     public let symbol: String
     public let title: String

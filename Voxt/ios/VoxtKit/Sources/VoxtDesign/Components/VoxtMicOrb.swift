@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// Visual state of the shared monochrome Voxt voice orb.
+/// Visual state of `VoxtMicOrb`.
 public enum VoxtMicOrbState: Equatable, Sendable {
+    /// Ready to start a recording (monochrome ink disc).
     case idle
+    /// Actively capturing voice; `level` is normalized `0...1`.
     case recording(level: Float)
+    /// Starting audio or running speech recognition / LLM composition.
     case busy
-    case disabled
 
     public var isRecording: Bool {
         if case .recording = self { return true }
@@ -17,21 +19,27 @@ public enum VoxtMicOrbState: Equatable, Sendable {
     }
 
     public var clampedLevel: CGFloat {
-        if case .recording(let level) = self {
-            return CGFloat(min(max(level, 0), 1))
-        }
-        return 0
+        guard case .recording(let raw) = self, raw.isFinite else { return 0 }
+        return CGFloat(min(max(raw, 0), 1))
     }
 }
 
-/// The signature monochrome Voxt voice control, unifying the main Voice screen
-/// and the Voxt keyboard into one unmistakable physical instrument.
+/// Selectable visual treatment for `VoxtMicOrb`.
+public enum VoxtMicOrbStyle: Equatable, Sendable, CaseIterable {
+    /// Pure monochrome ink disc with crisp subtle concentric ring.
+    case monochrome
+    /// Monochrome ink core framed inside a floating iOS 26/27 Liquid Glass lens ring.
+    case glassRing
+    /// Compact 48pt monochrome orb for tight inline bars (e.g. above software keyboard).
+    case compact
+}
+
+/// The primary voice trigger shared between the iOS app (`VoiceView`) and keyboard (`KeyboardView`).
 ///
-/// - Idle: high-contrast monochrome ink disc (`orbTop` -> `orbBottom`) framed by a hairline halo.
-/// - Recording: red-orange (`record`) disc with a live audio-level pulse ring and crisp stop mark.
-/// - Busy: calm monochrome ink disc with an `onInk` activity indicator.
+/// Strictly pure black / white / grey: never fills with orange-red or default iOS blue.
 public struct VoxtMicOrb: View {
     public var state: VoxtMicOrbState
+    public var style: VoxtMicOrbStyle
     public var diameter: CGFloat
     public var accessibilityLabel: String
     public var action: () -> Void
@@ -41,95 +49,81 @@ public struct VoxtMicOrb: View {
 
     public init(
         state: VoxtMicOrbState,
-        diameter: CGFloat = 88,
+        style: VoxtMicOrbStyle = .glassRing,
+        diameter: CGFloat = 84,
         accessibilityLabel: String,
         action: @escaping () -> Void
     ) {
         self.state = state
-        self.diameter = diameter
+        self.style = style
+        self.diameter = style == .compact ? min(diameter, 48) : diameter
         self.accessibilityLabel = accessibilityLabel
         self.action = action
     }
 
-    private var haloDiameter: CGFloat { diameter + 22 }
-    private var frameDiameter: CGFloat { diameter + 40 }
-
     public var body: some View {
+        let level = state.clampedLevel
+        let haloDiameter = diameter + (style == .compact ? 10 : 20) + (reduceMotion ? 0 : level * 18)
+
         Button(action: action) {
             ZStack {
-                // Live level pulse ring (recording only)
-                Circle()
-                    .fill(theme.colors.recordSoft.color)
-                    .frame(width: haloDiameter, height: haloDiameter)
-                    .scaleEffect(state.isRecording ? 1.0 + (reduceMotion ? 0.08 : state.clampedLevel * 0.30) : 0.88)
-                    .opacity(state.isRecording ? 1.0 : 0.0)
-                    .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: state.clampedLevel)
+                if style == .glassRing {
+                    Circle()
+                        .fill(Color.clear)
+                        .frame(width: diameter + 18, height: diameter + 18)
+                        .voxtGlass(.regular, interactive: true, in: Circle())
+                }
 
-                // Crisp architectural outer hairline ring (idle / busy)
+                // Audio-reactive monochrome halo (only expands while recording).
                 Circle()
-                    .strokeBorder(
-                        state.isRecording ? theme.colors.record.opacity(0.28).color : theme.colors.orbHalo.color,
-                        lineWidth: VoxtBorder.standard
-                    )
+                    .fill(theme.colors.orbHalo.color)
                     .frame(width: haloDiameter, height: haloDiameter)
+                    .opacity(state.isRecording ? (0.45 + 0.55 * level) : (style == .glassRing ? 0 : 0.7))
+                    .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: level)
 
-                // Core orb disc
+                // Crisp monochrome core disc.
                 Circle()
-                    .fill(discFill)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                state.isRecording ? Color.white.opacity(0.16) : theme.colors.orbRim.color,
-                                lineWidth: 0.75
-                            )
-                    )
-                    .shadow(
-                        color: .black.opacity(theme.isDark ? 0.42 : 0.18),
-                        radius: state.isRecording ? 10 : 14,
-                        x: 0,
-                        y: state.isRecording ? 4 : 6
+                    .fill(
+                        LinearGradient(
+                            colors: [theme.colors.orbTop.color, theme.colors.orbBottom.color],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
                     .frame(width: diameter, height: diameter)
+                    .overlay(
+                        Circle().strokeBorder(theme.colors.orbRim.color, lineWidth: VoxtBorder.standard)
+                    )
+                    .shadow(
+                        color: Color.black.opacity(theme.isDark ? 0.42 : 0.16),
+                        radius: style == .compact ? 6 : 12,
+                        y: style == .compact ? 2 : 5
+                    )
 
-                // Center glyph
                 glyph
             }
-            .frame(width: frameDiameter, height: frameDiameter)
+            .frame(width: diameter + (style == .compact ? 12 : 28), height: diameter + (style == .compact ? 12 : 28))
             .contentShape(Circle())
-            .opacity(state == .disabled ? 0.42 : 1.0)
         }
         .buttonStyle(VoxtTactilePressStyle())
-        .disabled(state.isBusy || state == .disabled)
-        .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: state.isRecording)
         .accessibilityLabel(accessibilityLabel)
-    }
-
-    private var discFill: AnyShapeStyle {
-        if state.isRecording {
-            return AnyShapeStyle(theme.colors.record.color)
-        }
-        return AnyShapeStyle(
-            LinearGradient(
-                colors: [theme.colors.orbTop.color, theme.colors.orbBottom.color],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
     }
 
     @ViewBuilder
     private var glyph: some View {
-        if state.isBusy {
+        switch state {
+        case .idle:
+            Image(systemName: "mic.fill")
+                .font(.system(size: diameter * 0.34, weight: .semibold))
+                .foregroundStyle(theme.colors.onInk.color)
+        case .recording:
+            Image(systemName: "stop.fill")
+                .font(.system(size: diameter * 0.28, weight: .bold))
+                .foregroundStyle(theme.colors.onInk.color)
+        case .busy:
             ProgressView()
                 .tint(theme.colors.onInk.color)
-        } else if state.isRecording {
-            Image(systemName: "stop.fill")
-                .font(.system(size: diameter * 0.30, weight: .semibold))
-                .foregroundStyle(theme.colors.onRecord.color)
-        } else {
-            Image(systemName: "mic.fill")
-                .font(.system(size: diameter * 0.34, weight: .medium))
-                .foregroundStyle(theme.colors.onInk.color)
+                .controlSize(style == .compact ? .small : .regular)
         }
     }
 }

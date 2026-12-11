@@ -2,8 +2,9 @@ import SwiftUI
 import Testing
 @testable import VoxtDesign
 
-/// Verifies desktop token parity (against `Voxt/ui_tokens.go`), WCAG AA contrast
-/// guarantees across light, dark, and high-contrast themes, and component invariants.
+/// Verifies desktop neutral grey parity (`Voxt/ui_tokens.go`), strict pure black/white/grey
+/// monochrome discipline (zero decorative accent / orange-red / green / amber), and WCAG AA/AAA
+/// contrast across light, dark, and high-contrast themes.
 @Suite struct VoxtDesignTests {
     @Test func greyScaleMatchesDesktopUITokens() {
         let expectedLight = [
@@ -18,9 +19,34 @@ import Testing
         #expect(VoxtGreyScale.dark.all.map(\.hexString) == expectedDark)
     }
 
-    @Test func recordColorsMatchDesktopUITokens() {
-        #expect(VoxtPalette.light.record.hexString == "#eb5230")
-        #expect(VoxtPalette.dark.record.hexString == "#ff6b47")
+    @Test func paletteIsStrictlyMonochromeBlackWhiteGrey() {
+        for dark in [false, true] {
+            for hc in [false, true] {
+                let p = VoxtPalette.make(dark: dark, highContrast: hc)
+                let tokens: [(String, VoxtColorValue)] = [
+                    ("canvas", p.canvas),
+                    ("groupedCanvas", p.groupedCanvas),
+                    ("card", p.card),
+                    ("elevatedCard", p.elevatedCard),
+                    ("control", p.control),
+                    ("border", p.border),
+                    ("borderFocused", p.borderFocused),
+                    ("textPrimary", p.textPrimary),
+                    ("textSecondary", p.textSecondary),
+                    ("ink", p.ink),
+                    ("onInk", p.onInk),
+                    ("orbTop", p.orbTop),
+                    ("orbBottom", p.orbBottom),
+                    ("record", p.record),
+                    ("onRecord", p.onRecord),
+                    ("live", p.live),
+                    ("warning", p.warning),
+                ]
+                for (name, token) in tokens {
+                    #expect(token.isMonochrome, "dark=\(dark) hc=\(hc) \(name)=\(token.hexString) must stay pure black/white/grey")
+                }
+            }
+        }
         #expect(VoxtPalette.light.ink.hexString == "#111111")
         #expect(VoxtPalette.light.onInk.hexString == "#ffffff")
         #expect(VoxtPalette.dark.ink.hexString == "#f2f2f2")
@@ -46,21 +72,14 @@ import Testing
             ("dark-hc", VoxtPalette.make(dark: true, highContrast: true)),
         ]
         for (name, p) in palettes {
-            // Primary text on canvas and card: WCAG AAA (>= 12:1)
             #expect(p.textPrimary.contrastRatio(against: p.canvas) >= 12.0, "\(name) textPrimary/canvas")
             #expect(p.textPrimary.contrastRatio(against: p.card) >= 12.0, "\(name) textPrimary/card")
-
-            // Secondary text on canvas and card: WCAG AA (>= 4.5:1)
             #expect(p.textSecondary.contrastRatio(against: p.canvas) >= 4.5, "\(name) textSecondary/canvas")
             #expect(p.textSecondary.contrastRatio(against: p.card) >= 4.5, "\(name) textSecondary/card")
-
-            // Primary ink button: high contrast (>= 12:1)
             #expect(p.onInk.contrastRatio(against: p.ink) >= 12.0, "\(name) onInk/ink")
-
-            // Semantic indicators on canvas: >= 3.0:1 graphical / large-text contrast
-            #expect(p.onRecord.contrastRatio(against: p.record) >= 3.5, "\(name) onRecord/record")
-            #expect(p.live.contrastRatio(against: p.canvas) >= 4.5, "\(name) live/canvas")
-            #expect(p.warning.contrastRatio(against: p.canvas) >= 4.5, "\(name) warning/canvas")
+            #expect(p.onRecord.contrastRatio(against: p.record) >= 12.0, "\(name) onRecord/record")
+            #expect(p.live.contrastRatio(against: p.canvas) >= 12.0, "\(name) live/canvas")
+            #expect(p.warning.contrastRatio(against: p.canvas) >= 7.0, "\(name) warning/canvas")
         }
     }
 

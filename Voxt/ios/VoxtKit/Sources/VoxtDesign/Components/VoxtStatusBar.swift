@@ -1,10 +1,90 @@
 import SwiftUI
 
+/// Minimal monochrome status dot: filled high-contrast ink when active, muted hairline ring when idle.
+public struct VoxtStatusDot: View {
+    public let active: Bool
+    public var diameter: CGFloat
+
+    @Environment(\.voxtTheme) private var theme
+
+    public init(active: Bool, diameter: CGFloat = 7) {
+        self.active = active
+        self.diameter = diameter
+    }
+
+    public var body: some View {
+        Group {
+            if active {
+                Circle()
+                    .fill(theme.colors.live.color)
+            } else {
+                Circle()
+                    .strokeBorder(theme.colors.textMuted.color, lineWidth: 1.5)
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Floating Liquid Glass status capsule for recording timers, pipeline status, and processing headers.
+public struct VoxtStatusPill<Leading: View, Trailing: View>: View {
+    public let text: String
+    public var textIdentifier: String?
+    public var useGlass: Bool
+    @ViewBuilder public var leading: () -> Leading
+    @ViewBuilder public var trailing: () -> Trailing
+
+    @Environment(\.voxtTheme) private var theme
+
+    public init(
+        _ text: String,
+        textIdentifier: String? = nil,
+        useGlass: Bool = true,
+        @ViewBuilder leading: @escaping () -> Leading = { EmptyView() },
+        @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }
+    ) {
+        self.text = text
+        self.textIdentifier = textIdentifier
+        self.useGlass = useGlass
+        self.leading = leading
+        self.trailing = trailing
+    }
+
+    public var body: some View {
+        let pill = HStack(spacing: 7) {
+            leading()
+            statusText
+            trailing()
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 30)
+
+        if useGlass {
+            pill.voxtGlass(.regular, in: Capsule())
+        } else {
+            pill
+                .background(Capsule().fill(theme.colors.pillTrack.color))
+                .overlay(Capsule().strokeBorder(theme.colors.chromeHairline.color, lineWidth: VoxtBorder.hairline))
+        }
+    }
+
+    @ViewBuilder
+    private var statusText: some View {
+        let view = Text(text)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(theme.colors.textPrimary.color)
+            .lineLimit(1)
+        if let textIdentifier {
+            view.accessibilityIdentifier(textIdentifier)
+        } else {
+            view
+        }
+    }
+}
+
 /// Compact single-line status strip used above the tabs while the Voxt keyboard
-/// session is active in the background.
-///
-/// Replaces multi-line system-blue banners with a quiet monochrome bar:
-/// a small semantic dot (`live`), concise status label, and a compact action pill.
+/// session is active in the background. Strictly pure monochrome.
 public struct VoxtLiveStrip: View {
     public let label: String
     public let actionTitle: String
@@ -27,10 +107,7 @@ public struct VoxtLiveStrip: View {
 
     public var body: some View {
         HStack(spacing: VoxtSpacing.sp2) {
-            Circle()
-                .fill(theme.colors.live.color)
-                .frame(width: 7, height: 7)
-                .accessibilityHidden(true)
+            VoxtStatusDot(active: true)
 
             Text(label)
                 .voxtText(.footnote)
@@ -64,8 +141,8 @@ public struct VoxtLiveStrip: View {
     }
 }
 
-/// Semantic tone for inline notices.
-public enum VoxtNoticeTone: Equatable, Sendable {
+/// Semantic tone for inline notices (strictly monochrome contrast hierarchy, matching desktop `ui_tokens.go`).
+public enum VoxtNoticeTone: Equatable, Sendable, CaseIterable {
     case neutral
     case warning
     case error
@@ -73,14 +150,14 @@ public enum VoxtNoticeTone: Equatable, Sendable {
 
 /// Inline status, warning, or error notice.
 ///
-/// Follows Voxt design rule #3: lead with plain user-actionable text,
-/// and fold raw technical error details behind a quiet `info.circle` disclosure
-/// rendered in monospaced text.
+/// Leads with plain user-actionable text on a quiet monochrome surface, and folds raw
+/// technical error details behind an expandable `info.circle` disclosure in monospaced text.
 public struct VoxtNotice: View {
     public let tone: VoxtNoticeTone
     public let message: String
     public let detail: String?
     public let detailsAccessibilityLabel: String
+    public let messageIdentifier: String?
 
     @State private var showDetail = false
     @Environment(\.voxtTheme) private var theme
@@ -89,27 +166,27 @@ public struct VoxtNotice: View {
         tone: VoxtNoticeTone = .neutral,
         message: String,
         detail: String? = nil,
-        detailsAccessibilityLabel: String = "Details"
+        detailsAccessibilityLabel: String = "Details",
+        messageIdentifier: String? = nil
     ) {
         self.tone = tone
         self.message = message
         self.detail = detail
         self.detailsAccessibilityLabel = detailsAccessibilityLabel
+        self.messageIdentifier = messageIdentifier
     }
 
     public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: VoxtRadius.control, style: .continuous)
         VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
             HStack(alignment: .top, spacing: VoxtSpacing.sp2) {
                 Image(systemName: symbol)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(iconColor)
                     .padding(.top, 2)
                     .accessibilityHidden(true)
 
-                Text(message)
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textPrimary.color)
-                    .fixedSize(horizontal: false, vertical: true)
+                messageText
 
                 Spacer(minLength: 0)
 
@@ -139,25 +216,40 @@ public struct VoxtNotice: View {
         }
         .padding(VoxtSpacing.sp3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: VoxtRadius.control, style: .continuous)
-                .fill(backgroundFill)
-        )
+        .background(shape.fill(backgroundFill))
+        .overlay {
+            if tone == .error {
+                shape.strokeBorder(theme.colors.borderFocused.color, lineWidth: VoxtBorder.standard)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var messageText: some View {
+        let view = Text(message)
+            .voxtText(.footnote)
+            .foregroundStyle(theme.colors.textPrimary.color)
+            .fixedSize(horizontal: false, vertical: true)
+        if let messageIdentifier {
+            view.accessibilityIdentifier(messageIdentifier)
+        } else {
+            view
+        }
     }
 
     private var symbol: String {
         switch tone {
-        case .neutral: return "info.circle"
+        case .neutral: return "checkmark.circle"
         case .warning: return "exclamationmark.triangle"
-        case .error: return "exclamationmark.circle"
+        case .error: return "exclamationmark.circle.fill"
         }
     }
 
     private var iconColor: Color {
         switch tone {
-        case .neutral: return theme.colors.textSecondary.color
+        case .neutral: return theme.colors.textPrimary.color
         case .warning: return theme.colors.warning.color
-        case .error: return theme.colors.record.color
+        case .error: return theme.colors.ink.color
         }
     }
 

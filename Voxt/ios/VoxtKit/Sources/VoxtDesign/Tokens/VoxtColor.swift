@@ -45,6 +45,11 @@ public struct VoxtColorValue: Equatable, Hashable, Sendable {
         return String(format: "#%02x%02x%02x", r, g, b)
     }
 
+    /// True when the token sits on the neutral monochrome grey axis (`R == G == B`).
+    public var isMonochrome: Bool {
+        abs(red - green) < 0.004 && abs(green - blue) < 0.004
+    }
+
     /// Composites this color over an opaque `background` in sRGB space.
     public func composited(over background: VoxtColorValue) -> VoxtColorValue {
         let a = alpha
@@ -120,32 +125,34 @@ public struct VoxtGreyScale: Equatable, Sendable {
     )
 }
 
-/// Semantic color roles for one appearance (light or dark, standard or increased contrast).
+/// Pure monochrome semantic color roles for one appearance (light or dark, standard or increased contrast).
 ///
-/// Design principles:
-/// 1. Ink on paper: pure/near-black ground and monochrome neutral surfaces.
-/// 2. One filled primary control (`ink` / `onInk`) per screen; everything else is subtle surface, hairline, or text.
-/// 3. Color is status, never decoration: `record` (red-orange) for live recording & destructive actions,
-///    `live` for tiny active indicators, `warning` for non-fatal notices.
+/// Aligned with Voxt 2.x desktop (`Voxt/ui_tokens.go` — where the main recording HUD and
+/// `Success`/`Warning` are strictly monochrome), `jingtao.io`, and DSH Anywhere (`nsh.json`):
+/// 1. Pure black, white, and 10-step neutral grey across all chrome, recording states, and notices.
+/// 2. One filled primary `ink` action per screen; everything else steps down to Liquid Glass, hairline, or subtle grey.
+/// 3. Zero decorative accent color (no default iOS blue, no orange-red recording orbs, no green/amber chrome).
 public struct VoxtPalette: Equatable, Sendable {
     public let greys: VoxtGreyScale
 
     // MARK: Surfaces
     /// Primary page and sheet canvas (`gray0`).
     public let canvas: VoxtColorValue
-    /// Grouped/inset list background (`gray1` light, `gray0` dark for crisp separation).
+    /// Grouped/inset list background (`gray1` light, `gray0` dark).
     public let groupedCanvas: VoxtColorValue
-    /// Subtle filled card, banner, and composer ground (`gray1`). Cards use a fill OR a hairline, not both.
+    /// Subtle filled card, banner, and composer ground (`gray1`).
     public let card: VoxtColorValue
-    /// Elevated surface for controls, thumbs, and secondary pills (`gray2`).
+    /// Elevated content card (`#ffffff` on light grouped canvas, `#1c1c1c` on dark).
+    public let elevatedCard: VoxtColorValue
+    /// Secondary control surface (`gray2`).
     public let control: VoxtColorValue
     /// Pressed state for secondary controls and rows (`gray3`).
     public let controlPressed: VoxtColorValue
-    /// Hairline divider between rows and sections (`gray3` light, `gray3` dark).
+    /// Hairline divider between rows and sections (`gray3`).
     public let divider: VoxtColorValue
     /// Hairline border for outlined cards, fields, and secondary buttons (`gray3` light, `gray4` dark).
     public let border: VoxtColorValue
-    /// Focused field border (`gray8` light, `gray7` dark).
+    /// Focused field border (strictly neutral grey, `gray8` light, `gray7` dark).
     public let borderFocused: VoxtColorValue
 
     // MARK: Text
@@ -164,36 +171,36 @@ public struct VoxtPalette: Equatable, Sendable {
     /// Label/glyph drawn on `ink` (`gray0`).
     public let onInk: VoxtColorValue
 
-    // MARK: Voice orb (shared by app Voice screen and Voxt keyboard)
-    /// Top stop of the monochrome voice orb surface.
+    // MARK: Voice stage (pure monochrome instrument, shared by Voice screen & Keyboard)
+    /// Top stop of the monochrome voice orb / capture capsule.
     public let orbTop: VoxtColorValue
-    /// Bottom stop of the monochrome voice orb surface.
+    /// Bottom stop of the monochrome voice orb / capture capsule.
     public let orbBottom: VoxtColorValue
     /// Subtle rim stroke around the voice orb.
     public let orbRim: VoxtColorValue
-    /// Concentric halo ring around the voice orb.
+    /// Concentric audio-reactive halo ring around the voice orb.
     public let orbHalo: VoxtColorValue
 
-    // MARK: Semantic status (status only, never decorative style)
-    /// Recording live state and destructive actions (`#eb5230` light, `#ff6b47` dark — matches `ui_tokens.go`).
+    // MARK: Monochrome semantic status (pure black/white/grey — zero decorative hue)
+    /// Active recording emphasis & high-contrast danger ink (`gray9` — pure monochrome).
     public let record: VoxtColorValue
-    /// Soft tint behind recording pulse rings and destructive notices (12% opacity).
+    /// Soft monochrome wash behind pulse rings and error notices (10% ink).
     public let recordSoft: VoxtColorValue
-    /// Foreground label/glyph drawn on a filled `record` surface.
+    /// Foreground label/glyph drawn on a filled `record` surface (`gray0`).
     public let onRecord: VoxtColorValue
-    /// Small live-session / connected dot (`#1a7f37` light, `#3fb950` dark).
+    /// Active/ready indicator dot (`gray9` monochrome ink, matching DSH Anywhere & desktop).
     public let live: VoxtColorValue
-    /// Non-fatal warning icon/label (`#8a5a00` light, `#e3b566` dark).
+    /// Non-fatal warning icon/label (`gray8` / `textSecondary`, matching desktop `ui_tokens.go`).
     public let warning: VoxtColorValue
-    /// Soft warning tint (12% opacity).
+    /// Soft neutral notice wash (`gray2`).
     public let warningSoft: VoxtColorValue
 
-    // MARK: Keyboard translucent surfaces (matches KeyboardView over system keyboard backdrop)
+    // MARK: Translucent / Liquid Glass fallback surfaces
     /// Capsule track behind segmented controls and status pills.
     public let pillTrack: VoxtColorValue
     /// Active segment thumb inside a pill track.
     public let pillThumb: VoxtColorValue
-    /// Subtle translucent hairline over system chrome.
+    /// Subtle translucent hairline over system chrome and glass edges.
     public let chromeHairline: VoxtColorValue
     /// Standard dock key surface.
     public let keySurface: VoxtColorValue
@@ -202,22 +209,16 @@ public struct VoxtPalette: Equatable, Sendable {
 
     public static func make(dark: Bool, highContrast: Bool = false) -> VoxtPalette {
         let g = dark ? VoxtGreyScale.dark : VoxtGreyScale.light
-        let record = dark ? VoxtColorValue(hex: 0xff6b47) : VoxtColorValue(hex: 0xeb5230)
-        // Dark record (#ff6b47) has higher contrast with near-black (#111111) than pure white;
-        // light record (#eb5230) pairs with pure white for icons and bold labels.
-        let onRecord = dark ? VoxtColorValue(hex: 0x111111) : VoxtColorValue(hex: 0xffffff)
-        let live = dark ? VoxtColorValue(hex: 0x3fb950) : VoxtColorValue(hex: 0x1a7f37)
-        let warning = dark ? VoxtColorValue(hex: 0xe3b566) : VoxtColorValue(hex: 0x8a5a00)
-
         let textSecondary = highContrast ? g.gray8 : g.gray7
         let divider = highContrast ? (dark ? g.gray5 : g.gray4) : g.gray3
-        let border = highContrast ? (dark ? g.gray5 : g.gray5) : (dark ? g.gray4 : g.gray3)
+        let border = highContrast ? g.gray5 : (dark ? g.gray4 : g.gray3)
 
         return VoxtPalette(
             greys: g,
             canvas: g.gray0,
             groupedCanvas: dark ? g.gray0 : g.gray1,
             card: g.gray1,
+            elevatedCard: dark ? g.gray1 : g.gray0,
             control: g.gray2,
             controlPressed: g.gray3,
             divider: divider,
@@ -229,21 +230,21 @@ public struct VoxtPalette: Equatable, Sendable {
             ink: g.gray9,
             inkPressed: dark ? VoxtColorValue(hex: 0xc4c4c4) : VoxtColorValue(hex: 0x454545),
             onInk: g.gray0,
-            orbTop: dark ? VoxtColorValue(hex: 0xfafafa) : VoxtColorValue(hex: 0x2e2e2e),
-            orbBottom: dark ? VoxtColorValue(hex: 0xe3e3e3) : VoxtColorValue(hex: 0x141414),
-            orbRim: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.35) : VoxtColorValue(hex: 0xffffff, alpha: 0.14),
-            orbHalo: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.14) : VoxtColorValue(hex: 0x111111, alpha: 0.09),
-            record: record,
-            recordSoft: record.opacity(0.12),
-            onRecord: onRecord,
-            live: live,
-            warning: warning,
-            warningSoft: warning.opacity(0.12),
+            orbTop: dark ? VoxtColorValue(hex: 0xfafafa) : VoxtColorValue(hex: 0x262626),
+            orbBottom: dark ? VoxtColorValue(hex: 0xe0e0e0) : VoxtColorValue(hex: 0x0d0d0d),
+            orbRim: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.34) : VoxtColorValue(hex: 0xffffff, alpha: 0.16),
+            orbHalo: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.16) : VoxtColorValue(hex: 0x111111, alpha: 0.10),
+            record: g.gray9,
+            recordSoft: g.gray9.opacity(dark ? 0.14 : 0.08),
+            onRecord: g.gray0,
+            live: g.gray9,
+            warning: highContrast ? g.gray9 : g.gray8,
+            warningSoft: g.gray2,
             pillTrack: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.09) : VoxtColorValue(hex: 0x000000, alpha: 0.06),
             pillThumb: dark ? VoxtColorValue(hex: 0x474749) : VoxtColorValue(hex: 0xffffff),
-            chromeHairline: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.10) : VoxtColorValue(hex: 0x000000, alpha: 0.08),
+            chromeHairline: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.12) : VoxtColorValue(hex: 0x000000, alpha: 0.09),
             keySurface: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.09) : VoxtColorValue(hex: 0x000000, alpha: 0.065),
-            keyProminent: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.16) : VoxtColorValue(hex: 0xffffff, alpha: 0.92)
+            keyProminent: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.16) : VoxtColorValue(hex: 0xffffff, alpha: 0.94)
         )
     }
 

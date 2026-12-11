@@ -2,12 +2,24 @@ import SwiftUI
 import Testing
 @testable import VoxtDesign
 
-/// Verifies Stage 2 component invariants (touch targets, level clamping, option identity).
+/// Verifies all 8 selectable component families in `VoxtDesign`.
 @Suite struct VoxtDesignComponentsTests {
-    @Test func buttonSizesRespectHIGTouchTargets() {
+    @Test func buttonRolesAndSizesCoverCatalogAndHIGTouchTargets() {
+        #expect(VoxtButtonRole.allCases.contains(.glass))
+        #expect(VoxtButtonRole.allCases.contains(.glassProminent))
         #expect(VoxtButtonSize.regular.minHeight >= VoxtSpacing.touchTarget)
         #expect(VoxtButtonSize.large.minHeight >= VoxtSpacing.touchTarget)
         #expect(VoxtButtonSize.compact.minHeight < VoxtButtonSize.regular.minHeight)
+    }
+
+    @Test func surfaceAndControlVariantsAreComplete() {
+        #expect(VoxtCardSurface.allCases == [.filled, .outlined, .elevated, .glass])
+        #expect(VoxtSegmentedStyle.allCases == [.pill, .glass])
+        #expect(VoxtChipStyle.allCases == [.glass, .subtle, .outlined])
+        #expect(VoxtIconButtonStyle.allCases == [.glass, .subtle, .elevated, .ink])
+        #expect(VoxtMicOrbStyle.allCases == [.monochrome, .glassRing, .compact])
+        #expect(VoxtWaveformVariant.allCases == [.bars, .mini])
+        #expect(VoxtKeyStyle.allCases == [.standard, .prominent, .ink])
     }
 
     @Test func micOrbClampsAudioLevels() {

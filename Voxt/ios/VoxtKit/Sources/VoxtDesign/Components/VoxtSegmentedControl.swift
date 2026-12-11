@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// An option shown inside `VoxtSegmentedControl`.
+/// An option rendered inside `VoxtSegmentedControl`.
 public struct VoxtSegmentOption<Value: Hashable & Sendable>: Identifiable, Sendable {
     public let value: Value
     public let title: String
@@ -15,86 +15,166 @@ public struct VoxtSegmentOption<Value: Hashable & Sendable>: Identifiable, Senda
     }
 }
 
-/// Monochrome capsule segmented control with a sliding thumb,
-/// unifying the mode switcher across the main app and the Voxt keyboard.
+/// Selectable visual treatment for `VoxtSegmentedControl`.
+public enum VoxtSegmentedStyle: Equatable, Sendable, CaseIterable {
+    /// Quiet opaque monochrome track (`pillTrack` + `pillThumb`).
+    case pill
+    /// Floating iOS 26/27 Liquid Glass capsule rail with crisp monochrome thumb.
+    case glass
+}
+
+/// Monochrome + Liquid Glass segmented mode switcher (e.g., Transcribe / Translate / Rewrite).
 public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
     public let options: [VoxtSegmentOption<Value>]
     @Binding public var selection: Value
-    public var expandEqually: Bool
+    public var style: VoxtSegmentedStyle
+    public var isEnabled: Bool
     public var onSelect: ((Value) -> Void)?
 
-    @Environment(\.voxtTheme) private var theme
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var thumbNamespace
+    @Environment(\.voxtTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         options: [VoxtSegmentOption<Value>],
         selection: Binding<Value>,
-        expandEqually: Bool = true,
+        style: VoxtSegmentedStyle = .pill,
+        isEnabled: Bool = true,
         onSelect: ((Value) -> Void)? = nil
     ) {
         self.options = options
         self._selection = selection
-        self.expandEqually = expandEqually
+        self.style = style
+        self.isEnabled = isEnabled
         self.onSelect = onSelect
     }
 
     public var body: some View {
-        HStack(spacing: 2) {
+        let track = HStack(spacing: 2) {
             ForEach(options) { option in
-                segment(option)
+                segmentButton(option)
             }
         }
         .padding(3)
-        .background(
-            Capsule()
-                .fill(theme.colors.pillTrack.color)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(theme.colors.chromeHairline.color, lineWidth: VoxtBorder.hairline)
-                )
-        )
-        .opacity(isEnabled ? 1.0 : 0.5)
-        .animation(VoxtMotion.resolved(VoxtMotion.snappy, reduceMotion: reduceMotion), value: selection)
+
+        Group {
+            switch style {
+            case .pill:
+                track
+                    .background(Capsule().fill(theme.colors.pillTrack.color))
+                    .overlay(Capsule().strokeBorder(theme.colors.chromeHairline.color, lineWidth: VoxtBorder.hairline))
+            case .glass:
+                track.voxtGlass(.regular, in: Capsule())
+            }
+        }
+        .opacity(isEnabled ? 1.0 : 0.48)
+        .disabled(!isEnabled)
     }
 
-    private func segment(_ option: VoxtSegmentOption<Value>) -> some View {
-        let selected = selection == option.value
+    private func segmentButton(_ option: VoxtSegmentOption<Value>) -> some View {
+        let active = selection == option.value
         return Button {
             guard selection != option.value else { return }
-            selection = option.value
+            VoxtHaptics.selection()
+            withAnimation(VoxtMotion.resolved(VoxtMotion.snappy, reduceMotion: reduceMotion)) {
+                selection = option.value
+            }
             onSelect?(option.value)
         } label: {
             HStack(spacing: 5) {
                 if let symbol = option.symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                 }
                 Text(option.title)
-                    .font(.system(.footnote, design: .default).weight(selected ? .semibold : .medium))
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(selected ? theme.colors.textPrimary.color : theme.colors.textSecondary.color)
-            .padding(.horizontal, VoxtSpacing.sp3)
-            .padding(.vertical, 7)
-            .frame(maxWidth: expandEqually ? .infinity : nil)
+            .foregroundStyle(active ? theme.colors.textPrimary.color : theme.colors.textSecondary.color)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(minHeight: 30)
             .background {
-                if selected {
+                if active {
                     Capsule()
                         .fill(theme.colors.pillThumb.color)
-                        .shadow(
-                            color: .black.opacity(theme.isDark ? 0.30 : 0.08),
-                            radius: 3,
-                            x: 0,
-                            y: 1
-                        )
-                        .matchedGeometryEffect(id: "voxtSegmentThumb", in: thumbNamespace)
+                        .shadow(color: Color.black.opacity(theme.isDark ? 0.25 : 0.08), radius: 2, y: 1)
+                        .matchedGeometryEffect(id: "voxt.segment.thumb", in: thumbNamespace)
                 }
             }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// Selectable chip surface style.
+public enum VoxtChipStyle: Equatable, Sendable, CaseIterable {
+    /// Floating Liquid Glass interactive capsule.
+    case glass
+    /// Quiet neutral filled capsule (`control`).
+    case subtle
+    /// Hairline-outlined monochrome capsule.
+    case outlined
+}
+
+/// Compact interactive capsule chip for pipeline status, language pickers, and quick handoffs.
+public struct VoxtActionChip: View {
+    public let title: String
+    public var symbol: String?
+    public var trailingSymbol: String?
+    public var style: VoxtChipStyle
+    public var statusActive: Bool?
+
+    @Environment(\.voxtTheme) private var theme
+
+    public init(
+        _ title: String,
+        symbol: String? = nil,
+        trailingSymbol: String? = nil,
+        style: VoxtChipStyle = .subtle,
+        statusActive: Bool? = nil
+    ) {
+        self.title = title
+        self.symbol = symbol
+        self.trailingSymbol = trailingSymbol
+        self.style = style
+        self.statusActive = statusActive
+    }
+
+    public var body: some View {
+        let label = HStack(spacing: 6) {
+            if let statusActive {
+                VoxtStatusDot(active: statusActive)
+            } else if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(1)
+            if let trailingSymbol {
+                Image(systemName: trailingSymbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+        }
+        .padding(.horizontal, 11)
+        .frame(minHeight: 30)
+        .contentShape(Capsule())
+
+        switch style {
+        case .glass:
+            label.voxtGlass(.regular, interactive: true, in: Capsule())
+        case .subtle:
+            label.background(Capsule().fill(theme.colors.control.color))
+        case .outlined:
+            label
+                .background(Capsule().fill(theme.colors.canvas.color))
+                .overlay(Capsule().strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.standard))
+        }
     }
 }
