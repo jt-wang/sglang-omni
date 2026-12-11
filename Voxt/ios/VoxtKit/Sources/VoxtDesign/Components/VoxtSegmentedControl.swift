@@ -52,12 +52,12 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
     }
 
     public var body: some View {
-        let track = HStack(spacing: 2) {
+        let track = HStack(spacing: 3) {
             ForEach(options) { option in
                 segmentButton(option)
             }
         }
-        .padding(3)
+        .padding(4)
 
         Group {
             switch style {
@@ -66,7 +66,21 @@ public struct VoxtSegmentedControl<Value: Hashable & Sendable>: View {
                     .background(Capsule().fill(theme.colors.pillTrack.color))
                     .overlay(Capsule().strokeBorder(theme.colors.chromeHairline.color, lineWidth: VoxtBorder.hairline))
             case .glass:
-                track.voxtGlass(.regular, in: Capsule())
+                track
+                    .background(
+                        Capsule()
+                            .fill(theme.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.86))
+                    )
+                    .voxtGlass(.regular, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+                    )
+                    .shadow(
+                        color: Color.black.opacity(theme.isDark ? 0.32 : 0.08),
+                        radius: 12,
+                        y: 4
+                    )
             }
         }
         .opacity(isEnabled ? 1.0 : 0.48)
