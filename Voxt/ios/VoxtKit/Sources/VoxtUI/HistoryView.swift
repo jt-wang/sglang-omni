@@ -124,8 +124,9 @@ struct HistoryDetail: View {
                     .foregroundStyle(theme.colors.textPrimary.color)
                     .textSelection(.enabled)
                 HStack(spacing: VoxtSpacing.sp2) {
-                    Button(L("Copy"), systemImage: "doc.on.doc") { Clipboard.copy(entry.result) }
-                        .buttonStyle(.voxt(.secondary, size: .compact))
+                    VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
+                        Clipboard.copy(entry.result)
+                    }
                     ShareLink(item: entry.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
                         .buttonStyle(.voxt(.subtle, size: .compact))
                 }

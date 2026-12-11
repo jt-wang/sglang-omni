@@ -3,56 +3,233 @@ import VoxtBridge
 import VoxtDesign
 import VoxtKit
 
-/// Settings: the models first (what the features need), then the
-/// features, the languages and the dictionary.
+/// Settings: compact live readiness overview, then icon-badged rows with live
+/// current-value previews so the user never has to drill blindly into subpages.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         Form {
-            Section(L("Models")) {
-                NavigationLink(L("Language models")) { LanguageModelSettings(model: model) }
-                    .accessibilityIdentifier("settings.languageModels")
-                NavigationLink(L("Speech models")) { SpeechSettings(model: model) }
-                    .accessibilityIdentifier("settings.speechModels")
+            Section {
+                HStack(spacing: VoxtSpacing.sp2) {
+                    VoxtSummaryTile(
+                        label: L("Models"),
+                        value: model.llmDisplayName,
+                        active: model.llmReady
+                    )
+                    VoxtSummaryTile(
+                        label: L("Speech model"),
+                        value: model.speechDisplayName,
+                        active: true
+                    )
+                    VoxtSummaryTile(
+                        label: L("Keyboard"),
+                        value: model.keyboardActive ? L("Ready") : L("Off"),
+                        active: model.keyboardActive
+                    )
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
             }
-            Section(L("Features")) {
-                NavigationLink(L("Transcribe")) {
+
+            Section {
+                NavigationLink {
+                    LanguageModelSettings(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "sparkles",
+                        title: L("Language models"),
+                        value: llmRowValue,
+                        statusActive: model.llmReady
+                    )
+                }
+                .accessibilityIdentifier("settings.languageModels")
+
+                NavigationLink {
+                    SpeechSettings(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "waveform",
+                        title: L("Speech models"),
+                        value: model.speechDisplayName,
+                        statusActive: true
+                    )
+                }
+                .accessibilityIdentifier("settings.speechModels")
+            } header: {
+                VoxtSectionHeader(L("Models"))
+                    .textCase(nil)
+            }
+
+            Section {
+                NavigationLink {
                     FeatureSettingsView(title: L("Transcribe"), feature: $model.settings.transcribe, structure: true)
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "text.bubble",
+                        title: L("Transcribe"),
+                        value: transcribeSummary
+                    )
                 }
-                NavigationLink(L("Translate")) { TranslateSettings(model: model) }
-                NavigationLink(L("Rewrite")) {
+
+                NavigationLink {
+                    TranslateSettings(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "globe",
+                        title: L("Translate"),
+                        value: model.languageName(model.settings.translate.targetLanguage)
+                    )
+                }
+
+                NavigationLink {
                     FeatureSettingsView(title: L("Rewrite"), feature: $model.settings.rewrite, structure: false)
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "wand.and.stars",
+                        title: L("Rewrite"),
+                        value: model.settings.rewrite.cleanup ? L("Clean up speech") : L("Raw")
+                    )
                 }
+            } header: {
+                VoxtSectionHeader(L("Features"))
+                    .textCase(nil)
             }
-            Section(L("Languages")) {
-                Picker(L("App language"), selection: $model.settings.general.language) {
+
+            Section {
+                Picker(selection: $model.settings.general.language) {
                     Text(L("Same as this iPhone")).tag("")
                     ForEach(AppLocalization.supported, id: \.self) { tag in
                         Text(AppLocalization.displayName(tag)).tag(tag)
                     }
+                } label: {
+                    HStack(spacing: VoxtSpacing.sp3) {
+                        VoxtIconBadge("character.book.closed")
+                        Text(L("App language"))
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                    }
                 }
                 .accessibilityIdentifier("settings.appLanguage")
-                LanguagePicker(model: model, title: L("Main language"), code: $model.settings.general.mainLanguage, automatic: true)
-                NavigationLink(L("Other languages I speak")) { OtherLanguages(model: model) }
+
+                LanguagePicker(
+                    model: model,
+                    symbol: "globe.asia.australia",
+                    title: L("Main language"),
+                    code: $model.settings.general.mainLanguage,
+                    automatic: true
+                )
+
+                NavigationLink {
+                    OtherLanguages(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "textformat.abc",
+                        title: L("Other languages I speak"),
+                        value: model.settings.general.otherLanguages.isEmpty
+                            ? nil
+                            : "\(model.settings.general.otherLanguages.count)"
+                    )
+                }
+            } header: {
+                VoxtSectionHeader(L("Languages"))
+                    .textCase(nil)
             }
-            Section(L("Dictionary")) {
-                NavigationLink(L("Dictionary")) { DictionarySettings(model: model) }
-                NavigationLink(L("Snippets")) { SnippetSettings(model: model) }
-            }
-            Section(L("Keyboard")) {
-                NavigationLink(L("Voxt keyboard")) { KeyboardSettings(model: model) }
-                    .accessibilityIdentifier("settings.keyboard")
-            }
+
             Section {
-                Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
+                NavigationLink {
+                    DictionarySettings(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "book.closed",
+                        title: L("Dictionary"),
+                        value: dictionarySummary
+                    )
+                }
+
+                NavigationLink {
+                    SnippetSettings(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "text.quote",
+                        title: L("Snippets"),
+                        value: model.settings.snippets.isEmpty ? nil : "\(model.settings.snippets.count)"
+                    )
+                }
+            } header: {
+                VoxtSectionHeader(L("Dictionary"))
+                    .textCase(nil)
             }
+
+            Section {
+                NavigationLink {
+                    KeyboardSettings(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "keyboard",
+                        title: L("Voxt keyboard"),
+                        value: model.keyboardActive ? L("Ready") : (model.settings.keyboard.ready ? L("Auto") : L("Off")),
+                        statusActive: model.keyboardActive
+                    )
+                }
+                .accessibilityIdentifier("settings.keyboard")
+            } header: {
+                VoxtSectionHeader(L("Keyboard"))
+                    .textCase(nil)
+            }
+
+            Section {
+                HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
+
+                    Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            }
+
+            #if DEBUG
+            Section {
+                NavigationLink {
+                    VoxtDesignCatalogView()
+                } label: {
+                    VoxtSettingRow(
+                        symbol: "square.grid.2x2",
+                        title: "VoxtDesign",
+                        value: "Catalog"
+                    )
+                }
+            }
+            #endif
         }
         .voxtGroupedSurface()
         .navigationTitle(L("Settings"))
+    }
+
+    private var llmRowValue: String {
+        let modelID = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !modelID.isEmpty {
+            return "\(model.llmDisplayName) · \(modelID)"
+        }
+        return model.llmDisplayName
+    }
+
+    private var transcribeSummary: String {
+        if !model.settings.transcribe.cleanup { return L("Raw") }
+        return model.settings.transcribe.structure ? L("Lists and paragraphs") : L("Clean up speech")
+    }
+
+    private var dictionarySummary: String {
+        if !model.settings.dictionary.enabled { return L("Off") }
+        let count = model.settings.dictionary.terms.count
+        return count == 0 ? L("On") : "\(count)"
     }
 }
 
@@ -73,14 +250,21 @@ struct LanguageModelSettings: View {
                     ForEach(model.presets) { Text($0.name).tag($0.id) }
                 }
                 .accessibilityIdentifier("lm.service")
-                TextField(preset?.baseURL ?? L("API address, https://…/v1"), text: lm.baseURL)
-                    .voxtText(.mono)
-                    .plainInput()
-                    .accessibilityIdentifier("lm.baseURL")
-                TextField(preset?.defaultModel ?? L("Model"), text: lm.model)
-                    .voxtText(.mono)
-                    .plainInput()
-                    .accessibilityIdentifier("lm.model")
+
+                VoxtLabeledField(
+                    label: L("API address"),
+                    placeholder: preset?.baseURL ?? L("API address, https://…/v1"),
+                    text: lm.baseURL,
+                    identifier: "lm.baseURL"
+                )
+
+                VoxtLabeledField(
+                    label: L("Model"),
+                    placeholder: preset?.defaultModel ?? L("Model"),
+                    text: lm.model,
+                    identifier: "lm.model"
+                )
+
                 if let models = preset?.models, !models.isEmpty {
                     Picker(L("Suggested models"), selection: lm.model) {
                         Text(L("Default")).tag("")
@@ -92,24 +276,55 @@ struct LanguageModelSettings: View {
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
+
             Section {
-                KeyField(model: model, title: preset?.keyOptional == true ? L("API key (optional)") : L("API key"),
-                         account: KeyAccount.languageModel(model.settings.languageModel.preset), identifier: "lm.key")
+                KeyField(
+                    model: model,
+                    title: preset?.keyOptional == true ? L("API key (optional)") : L("API key"),
+                    account: KeyAccount.languageModel(model.settings.languageModel.preset),
+                    identifier: "lm.key"
+                )
                 if let url = preset?.keyURL.flatMap(URL.init(string:)) {
-                    Link(L("Get an API key"), destination: url)
-                        .voxtText(.callout)
+                    Link(destination: url) {
+                        HStack {
+                            Text(L("Get an API key"))
+                                .voxtText(.callout)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
                 }
             }
+
             Section {
-                Button(testing ? L("Testing…") : L("Test connection")) {
+                Button {
                     testTask?.cancel()
                     testTask = Task { await test() }
+                } label: {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        if testing {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(testing ? L("Testing…") : L("Test connection"))
+                    }
                 }
-                    .disabled(testing)
-                    .accessibilityIdentifier("lm.test")
+                .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                .disabled(testing)
+                .accessibilityIdentifier("lm.test")
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                .listRowBackground(Color.clear)
+
                 if let testResult {
-                    VoxtNotice(tone: testSucceeded ? .neutral : .error, message: testResult)
-                        .accessibilityIdentifier("lm.result")
+                    VoxtNotice(
+                        tone: testSucceeded ? .neutral : .error,
+                        message: testResult,
+                        messageIdentifier: "lm.result"
+                    )
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
                 }
             }
         }
@@ -151,9 +366,7 @@ struct LanguageModelSettings: View {
     }
 }
 
-/// An API key field. The Keychain is read when the field appears (or its
-/// account changes) and written as the key changes; a key the Keychain
-/// refuses says so under the field instead of just vanishing.
+/// An API key field backed by Keychain with monochrome saved indicator and reveal toggle.
 struct KeyField: View {
     var model: AppModel
     var title: String
@@ -165,27 +378,31 @@ struct KeyField: View {
     @State private var refused: OSStatus?
 
     var body: some View {
-        SecureField(title, text: $key)
-            .voxtText(.mono)
-            .plainInput()
-            .accessibilityIdentifier(identifier)
-            .task(id: account) {
-                loadedAccount = account
-                key = model.keys.key(account) ?? ""
-                saved = key
+        VoxtSecretField(
+            label: title,
+            placeholder: title,
+            text: $key,
+            savedLabel: L("Saved"),
+            isSaved: !saved.isEmpty && refused == nil,
+            identifier: identifier
+        )
+        .task(id: account) {
+            loadedAccount = account
+            key = model.keys.key(account) ?? ""
+            saved = key
+            refused = nil
+        }
+        .onChange(of: key) { _, value in
+            guard loadedAccount == account else { return }
+            guard value != saved else {
                 refused = nil
+                return
             }
-            .onChange(of: key) { _, value in
-                guard loadedAccount == account else { return }
-                guard value != saved else {
-                    refused = nil // back at the key the Keychain holds
-                    return
-                }
-                refused = model.saveKey(value, for: account)
-                if refused == nil {
-                    saved = value
-                }
+            refused = model.saveKey(value, for: account)
+            if refused == nil {
+                saved = value
             }
+        }
         if let refused {
             VoxtNotice(
                 tone: .warning,
@@ -234,48 +451,89 @@ struct SpeechSettings: View {
                         }
                         .accessibilityIdentifier("speech.service")
                     }
-                    TextField(preset?.endpoint ?? L("Address, default https://api.openai.com/v1"), text: speech.endpoint)
-                        .voxtText(.mono)
-                        .plainInput()
-                        .accessibilityIdentifier("speech.endpoint")
-                    TextField(preset?.defaultModel ?? L("Model, default gpt-4o-mini-transcribe"), text: speech.model)
-                        .voxtText(.mono)
-                        .plainInput()
-                        .accessibilityIdentifier("speech.model")
+
+                    VoxtLabeledField(
+                        label: L("API address"),
+                        placeholder: preset?.endpoint ?? L("Address, default https://api.openai.com/v1"),
+                        text: speech.endpoint,
+                        identifier: "speech.endpoint"
+                    )
+
+                    VoxtLabeledField(
+                        label: L("Model"),
+                        placeholder: preset?.defaultModel ?? L("Model, default gpt-4o-mini-transcribe"),
+                        text: speech.model,
+                        identifier: "speech.model"
+                    )
+
                     if let models = preset?.models, !models.isEmpty {
                         Picker(L("Suggested models"), selection: speech.model) {
                             Text(L("Default")).tag("")
                             ForEach(models, id: \.self) { Text($0).tag($0) }
                         }
                     }
+
                     if preset?.appID == true {
-                        TextField(L("App ID (optional)"), text: speech.appID)
-                            .voxtText(.mono)
-                            .plainInput()
+                        VoxtLabeledField(
+                            label: L("App ID (optional)"),
+                            placeholder: L("App ID (optional)"),
+                            text: speech.appID
+                        )
                     }
                 } footer: {
                     Text(L("Leave the address and the model empty to use the service's defaults."))
                         .voxtText(.footnote)
                         .foregroundStyle(theme.colors.textSecondary.color)
                 }
+
                 Section {
-                    KeyField(model: model, title: L("API key"),
-                             account: KeyAccount.speech(model.settings.speech.preset), identifier: "speech.key")
+                    KeyField(
+                        model: model,
+                        title: L("API key"),
+                        account: KeyAccount.speech(model.settings.speech.preset),
+                        identifier: "speech.key"
+                    )
                     if let url = preset?.keyURL.flatMap(URL.init(string:)) {
-                        Link(L("Get an API key"), destination: url)
-                            .voxtText(.callout)
+                        Link(destination: url) {
+                            HStack {
+                                Text(L("Get an API key"))
+                                    .voxtText(.callout)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                        }
                     }
                 }
+
                 Section {
-                    Button(testing ? L("Testing…") : L("Test connection")) {
+                    Button {
                         testTask?.cancel()
                         testTask = Task { await test() }
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            if testing {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(testing ? L("Testing…") : L("Test connection"))
+                        }
                     }
+                    .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
                     .disabled(testing)
                     .accessibilityIdentifier("speech.test")
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                    .listRowBackground(Color.clear)
+
                     if let testResult {
-                        VoxtNotice(tone: testSucceeded ? .neutral : .error, message: testResult)
-                            .accessibilityIdentifier("speech.result")
+                        VoxtNotice(
+                            tone: testSucceeded ? .neutral : .error,
+                            message: testResult,
+                            messageIdentifier: "speech.result"
+                        )
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                        .listRowBackground(Color.clear)
                     }
                 }
             }
@@ -358,7 +616,7 @@ struct TranslateSettings: View {
     var body: some View {
         Form {
             Section {
-                LanguagePicker(model: model, title: L("Translate into"), code: $model.settings.translate.targetLanguage, automatic: false)
+                LanguagePicker(model: model, symbol: nil, title: L("Translate into"), code: $model.settings.translate.targetLanguage, automatic: false)
                 Toggle(L("Clean up speech"), isOn: $model.settings.translate.cleanup)
             }
             PromptSection(prompt: $model.settings.translate.prompt)
@@ -374,32 +632,45 @@ struct PromptSection: View {
 
     var body: some View {
         Section {
-            TextEditor(text: $prompt)
-                .voxtText(.body)
-                .foregroundStyle(theme.colors.textPrimary.color)
-                .frame(minHeight: 100)
+            VoxtTextArea(
+                text: $prompt,
+                placeholder: L("Added to Voxt's rules for this feature, for example \"Write numbers as digits\"."),
+                minHeight: 112
+            )
+            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+            .listRowBackground(Color.clear)
         } header: {
-            Text(L("Your rules"))
-        } footer: {
-            Text(L("Added to Voxt's rules for this feature, for example \"Write numbers as digits\"."))
-                .voxtText(.footnote)
-                .foregroundStyle(theme.colors.textSecondary.color)
+            VoxtSectionHeader(L("Your rules"))
+                .textCase(nil)
         }
     }
 }
 
 struct LanguagePicker: View {
     @ObservedObject var model: AppModel
+    var symbol: String?
     var title: String
     @Binding var code: String
     var automatic: Bool
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
-        Picker(title, selection: $code) {
+        Picker(selection: $code) {
             if automatic {
                 Text(L("Same as this iPhone")).tag("")
             }
             ForEach(model.languages) { Text($0.displayName(chinese: showsChinese)).tag($0.code) }
+        } label: {
+            if let symbol {
+                HStack(spacing: VoxtSpacing.sp3) {
+                    VoxtIconBadge(symbol)
+                    Text(title)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                }
+            } else {
+                Text(title)
+            }
         }
     }
 }

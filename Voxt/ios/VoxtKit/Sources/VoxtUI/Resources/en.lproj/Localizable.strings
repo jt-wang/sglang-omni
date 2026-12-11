@@ -120,3 +120,14 @@
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.";
 "Ready when Voxt opens" = "Ready when Voxt opens";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt.";
+"Setup model" = "Setup model";
+"Latest" = "Latest";
+"Copied" = "Copied";
+"Done" = "Done";
+"Ready" = "Ready";
+"Off" = "Off";
+"On" = "On";
+"Auto" = "Auto";
+"Raw" = "Raw";
+"API address" = "API address";
+"Saved" = "Saved";
