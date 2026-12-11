@@ -2,13 +2,9 @@ import SwiftUI
 import VoxtDesign
 import VoxtKit
 
-/// The voice screen: a single-hand monochrome + Liquid Glass voice instrument.
-///
-/// Top: mode picker + contextual pipeline / target-language controls.
-/// Middle: source composer (Translate/Rewrite), live result card with quick handoffs,
-/// or a calm latest-transcript card at rest.
-/// Bottom: floating Liquid Glass voice stage that morphs cleanly between idle orb,
-/// compact keyboard-open bar, live waveform capsule with thumb Cancel, and processing state.
+/// The Voice screen: clean monochrome canvas with elevated white/dark cards,
+/// floating Liquid Glass mode pill (`Transcribe | Translate | Rewrite`),
+/// and a balanced single-hand Liquid Glass voice pill — zero slogans, zero clutter.
 struct VoiceView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var session: VoiceSession
@@ -24,21 +20,8 @@ struct VoiceView: View {
         ZStack(alignment: .bottom) {
             ScrollView {
                 VStack(spacing: VoxtSpacing.sp4) {
-                    Picker(L("Feature"), selection: $session.feature) {
-                        ForEach(Feature.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("voice.feature")
-                    .disabled(session.isBusy)
-                    .onChange(of: session.feature) { _, feature in
-                        model.settings.lastFeature = feature
-                        session.clearConversation()
-                    }
-
-                    contextStrip
-
                     if session.feature != .transcribe {
-                        sourceEditor
+                        composerSection
                     }
 
                     if session.feature == .rewrite && !session.turns.isEmpty {
@@ -60,168 +43,161 @@ struct VoiceView: View {
                         VoxtNotice(tone: .error, message: problem.message, messageIdentifier: "voice.status")
                     }
 
-                    if shouldShowIdleOverview {
-                        idleOverview
+                    if shouldShowLatestCard {
+                        if let latest = model.history.first {
+                            latestTranscriptCard(latest)
+                                .padding(.top, 56)
+                        } else {
+                            emptyTranscriptCard
+                                .padding(.top, 56)
+                        }
                     }
                 }
-                .padding(.horizontal, VoxtSpacing.gutter)
-                .padding(.top, VoxtSpacing.sp3)
-                .padding(.bottom, 148)
+                .padding(.horizontal, 20)
+                .padding(.top, VoxtSpacing.sp4)
+                .padding(.bottom, 210)
             }
             .scrollDismissesKeyboard(.interactively)
 
             floatingVoiceStage
         }
-        .background(theme.colors.canvas.color.ignoresSafeArea())
+        .background(
+            (theme.isDark ? theme.colors.groupedCanvas.color : Color(red: 0.961, green: 0.961, blue: 0.969))
+                .ignoresSafeArea()
+        )
         .navigationTitle("Voxt")
         .inlineTitle()
         .toolbar {
             if session.isBusy {
                 Button(L("Cancel"), role: .cancel) { session.cancel() }
-            } else {
-                Button(action: onOpenSettings) {
-                    VoxtActionChip(
-                        model.llmReady ? model.llmDisplayName : L("Setup model"),
-                        style: .glass,
-                        statusActive: model.llmReady
-                    )
-                }
-                .buttonStyle(.plain)
             }
         }
     }
 
-    // MARK: - Context Strip
-
-    @ViewBuilder
-    private var contextStrip: some View {
-        HStack(spacing: VoxtSpacing.sp2) {
-            switch session.feature {
-            case .transcribe:
-                Text(L("Speak, and Voxt writes it down, cleaned up by your language model."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-            case .translate:
-                Text(L("Speak, or type below, and Voxt translates it into %@.", model.languageName(model.settings.translate.targetLanguage)))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if !model.languages.isEmpty {
-                    Menu {
-                        ForEach(model.languages) { language in
-                            Button {
-                                model.settings.translate.targetLanguage = language.code
-                            } label: {
-                                if language.code == model.settings.translate.targetLanguage {
-                                    Label(language.displayName(chinese: showsChinese), systemImage: "checkmark")
-                                } else {
-                                    Text(language.displayName(chinese: showsChinese))
-                                }
-                            }
-                        }
-                    } label: {
-                        VoxtActionChip(
-                            model.languageName(model.settings.translate.targetLanguage),
-                            symbol: "globe",
-                            trailingSymbol: "chevron.down",
-                            style: .outlined
-                        )
-                    }
-                    .disabled(session.isBusy)
-                }
-
-            case .rewrite:
-                Text(session.turns.isEmpty
-                     ? L("Paste a text and say what to do with it, or just say what to write.")
-                     : L("Say what to change in the answer."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    // MARK: - Idle Overview (replaces the empty void on launch)
-
-    private var shouldShowIdleOverview: Bool {
+    private var shouldShowLatestCard: Bool {
         session.feature == .transcribe && session.state == .idle && session.result.isEmpty
     }
 
-    @ViewBuilder
-    private var idleOverview: some View {
-        VStack(spacing: VoxtSpacing.sp4) {
-            if !model.llmReady {
-                Button(action: onOpenSettings) {
-                    VoxtCard(surface: .outlined, padding: VoxtSpacing.sp3) {
-                        HStack(spacing: VoxtSpacing.sp3) {
-                            VoxtIconBadge("key")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L("Add the API key in Settings → Language models."))
-                                    .voxtText(.footnote)
-                                    .foregroundStyle(theme.colors.textPrimary.color)
-                                    .multilineTextAlignment(.leading)
-                            }
-                            Spacer(minLength: VoxtSpacing.sp2)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(theme.colors.textMuted.color)
-                        }
+    // MARK: - Latest / Empty Transcript Card
+
+    private var emptyTranscriptCard: some View {
+        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+            HStack {
+                Text(L("Latest"))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textMuted.color)
+                Spacer()
+                Text(model.speechDisplayName)
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textMuted.color)
+            }
+            Text(L("Tap below to record a voice note."))
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(theme.colors.elevatedCard.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+        )
+    }
+
+    private func latestTranscriptCard(_ latest: HistoryEntry) -> some View {
+        VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+            HStack {
+                Text(L("Latest"))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textMuted.color)
+                Spacer()
+                Text(latest.date, style: .relative)
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textMuted.color)
+            }
+            Text(latest.title.isEmpty ? latest.result : latest.title)
+                .font(.system(size: 15.5, weight: .regular))
+                .lineSpacing(3)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: VoxtSpacing.sp2) {
+                VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
+                    Clipboard.copy(latest.result)
+                }
+                Spacer()
+                Button(action: onOpenHistory) {
+                    HStack(spacing: 4) {
+                        Text(L("History"))
+                            .voxtText(.caption)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
                     }
+                    .foregroundStyle(theme.colors.textSecondary.color)
                 }
                 .buttonStyle(.plain)
             }
-
-            if let latest = model.history.first {
-                VoxtCard(surface: .filled, padding: VoxtSpacing.sp4) {
-                    VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
-                        HStack {
-                            VoxtBadge(L("Latest"), symbol: latest.feature.symbol)
-                            Spacer()
-                            Text(latest.date, style: .relative)
-                                .voxtText(.caption)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                        }
-                        Text(latest.title.isEmpty ? latest.result : latest.title)
-                            .voxtText(.body)
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                            .lineLimit(3)
-                        HStack(spacing: VoxtSpacing.sp2) {
-                            VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
-                                Clipboard.copy(latest.result)
-                            }
-                            Spacer()
-                            Button(action: onOpenHistory) {
-                                HStack(spacing: 4) {
-                                    Text(L("History"))
-                                        .voxtText(.caption)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
-                                }
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            } else {
-                VStack(spacing: VoxtSpacing.sp2) {
-                    HStack(spacing: VoxtSpacing.sp2) {
-                        VoxtActionChip(model.speechDisplayName, symbol: "waveform", style: .subtle)
-                        VoxtActionChip(model.llmDisplayName, symbol: "sparkles", style: .subtle)
-                    }
-                }
-                .padding(.top, VoxtSpacing.sp6)
-            }
         }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(theme.colors.elevatedCard.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+        )
     }
 
-    // MARK: - Source Editor & Rewrite Turns
+    // MARK: - Translate / Rewrite Composer
 
-    private var sourceEditor: some View {
-        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+    private var composerSection: some View {
+        VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+            HStack(spacing: VoxtSpacing.sp2) {
+                if session.feature == .translate {
+                    Text(L("Speak, or type below, and Voxt translates it into %@.", model.languageName(model.settings.translate.targetLanguage)))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if !model.languages.isEmpty {
+                        Menu {
+                            ForEach(model.languages) { language in
+                                Button {
+                                    model.settings.translate.targetLanguage = language.code
+                                } label: {
+                                    if language.code == model.settings.translate.targetLanguage {
+                                        Label(language.displayName(chinese: showsChinese), systemImage: "checkmark")
+                                    } else {
+                                        Text(language.displayName(chinese: showsChinese))
+                                    }
+                                }
+                            }
+                        } label: {
+                            VoxtActionChip(
+                                model.languageName(model.settings.translate.targetLanguage),
+                                trailingSymbol: "chevron.down",
+                                style: .outlined
+                            )
+                        }
+                        .disabled(session.isBusy)
+                    }
+                } else {
+                    Text(session.turns.isEmpty
+                         ? L("Paste a text and say what to do with it, or just say what to write.")
+                         : L("Say what to change in the answer."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
             if session.feature == .translate || session.turns.isEmpty {
                 VoxtTextArea(
                     text: $session.source,
@@ -232,9 +208,10 @@ struct VoiceView: View {
                 .focused($editing)
                 .accessibilityIdentifier("voice.source")
             }
+
             HStack(spacing: VoxtSpacing.sp2) {
                 if session.feature == .translate || session.turns.isEmpty {
-                    Button(L("Paste"), systemImage: "doc.on.clipboard") {
+                    Button(L("Paste")) {
                         session.source = Clipboard.text ?? session.source
                     }
                     .buttonStyle(.voxt(.subtle, size: .compact))
@@ -248,7 +225,7 @@ struct VoiceView: View {
                     .disabled(session.isBusy)
                 }
                 if session.feature == .translate {
-                    Button(L("Translate text"), systemImage: "globe") {
+                    Button(L("Translate text")) {
                         editing = false
                         session.translateTyped()
                     }
@@ -258,7 +235,7 @@ struct VoiceView: View {
                 }
                 Spacer(minLength: 0)
                 if session.feature == .rewrite && !session.turns.isEmpty {
-                    Button(L("New conversation"), systemImage: "arrow.counterclockwise") {
+                    Button(L("New conversation")) {
                         session.clearConversation()
                     }
                     .buttonStyle(.voxt(.subtle, size: .compact))
@@ -272,20 +249,19 @@ struct VoiceView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: VoxtSpacing.sp2) {
                 ForEach(Array(session.turns.enumerated()), id: \.offset) { index, turn in
-                    VoxtBadge("\(index + 1). \(turn.instruction)", symbol: "quote.bubble")
+                    VoxtBadge("\(index + 1). \(turn.instruction)")
                         .lineLimit(1)
                 }
             }
         }
     }
 
-    // MARK: - Floating Liquid Glass Single-Hand Voice Stage
+    // MARK: - Bottom Liquid Glass Thumb Zone (Mode Glass Capsule + Pill Voice Button)
 
     @ViewBuilder
     private var floatingVoiceStage: some View {
         Group {
             if editing && !session.isBusy {
-                // Keep `voice.record` reachable right above the software keyboard!
                 VoxtGlassContainer(spacing: 12) {
                     HStack(spacing: VoxtSpacing.sp3) {
                         Button(L("Done")) {
@@ -309,13 +285,35 @@ struct VoiceView: View {
                 .padding(.horizontal, VoxtSpacing.gutter)
                 .padding(.vertical, VoxtSpacing.sp2)
             } else {
-                VStack(spacing: VoxtSpacing.sp3) {
+                VStack(spacing: 16) {
                     activeStatusPill
 
-                    VoxtGlassContainer(spacing: 18) {
+                    if !session.isBusy {
+                        VoxtSegmentedControl(
+                            options: Feature.allCases.map {
+                                VoxtSegmentOption(
+                                    $0,
+                                    title: $0.label,
+                                    accessibilityIdentifier: "voice.feature.\($0.rawValue)"
+                                )
+                            },
+                            selection: Binding(
+                                get: { session.feature },
+                                set: { feature in
+                                    session.feature = feature
+                                    model.settings.lastFeature = feature
+                                    session.clearConversation()
+                                }
+                            ),
+                            style: .glass,
+                            isEnabled: !session.isBusy
+                        )
+                    }
+
+                    VoxtGlassContainer(spacing: 14) {
                         switch session.state {
                         case .recording:
-                            HStack(spacing: VoxtSpacing.sp4) {
+                            HStack(spacing: VoxtSpacing.sp3) {
                                 VoxtIconButton(
                                     symbol: "xmark",
                                     style: .glass,
@@ -329,8 +327,8 @@ struct VoiceView: View {
 
                                 VoxtVoiceCaptureCapsule(
                                     mode: .recording(levels: session.levels, level: session.level),
-                                    width: 196,
-                                    height: 74,
+                                    width: 216,
+                                    height: 58,
                                     accessibilityLabel: L("Stop recording")
                                 ) {
                                     VoxtHaptics.mediumImpact()
@@ -342,7 +340,7 @@ struct VoiceView: View {
                             }
 
                         case .starting, .recognizing, .composing:
-                            HStack(spacing: VoxtSpacing.sp4) {
+                            HStack(spacing: VoxtSpacing.sp3) {
                                 VoxtIconButton(
                                     symbol: "xmark",
                                     style: .glass,
@@ -356,8 +354,8 @@ struct VoiceView: View {
 
                                 VoxtVoiceCaptureCapsule(
                                     mode: .processing(label: processingShortLabel),
-                                    width: 196,
-                                    height: 74,
+                                    width: 216,
+                                    height: 58,
                                     accessibilityLabel: L("Cancel")
                                 ) {
                                     session.cancel()
@@ -368,16 +366,29 @@ struct VoiceView: View {
                             }
 
                         case .idle, .done, .failed:
-                            VoxtMicOrb(
-                                state: .idle,
-                                style: .glassRing,
-                                diameter: 82,
-                                accessibilityLabel: L("Start recording")
-                            ) {
+                            Button {
                                 editing = false
                                 VoxtHaptics.mediumImpact()
                                 Task { await session.start() }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "mic.fill")
+                                        .font(.system(size: 17.5, weight: .semibold))
+                                    Text(idleMicLabel)
+                                        .font(.system(size: 16, weight: .semibold))
+                                }
+                                .foregroundStyle(theme.colors.onInk.color)
+                                .padding(.horizontal, 44)
+                                .frame(minWidth: 244, minHeight: 62)
+                                .background(Capsule().fill(theme.colors.ink.color))
+                                .shadow(
+                                    color: .black.opacity(theme.isDark ? 0.44 : 0.14),
+                                    radius: 16,
+                                    y: 8
+                                )
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L("Start recording"))
                             .accessibilityIdentifier("voice.record")
                         }
                     }
@@ -385,9 +396,17 @@ struct VoiceView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, VoxtSpacing.gutter)
-                .padding(.top, VoxtSpacing.sp3)
-                .padding(.bottom, VoxtSpacing.sp4)
+                .padding(.top, VoxtSpacing.sp2)
+                .padding(.bottom, 28)
             }
+        }
+    }
+
+    private var idleMicLabel: String {
+        switch session.feature {
+        case .transcribe: return L("Tap to speak")
+        case .translate: return L("Speak to translate")
+        case .rewrite: return L("Speak instruction")
         }
     }
 
@@ -472,23 +491,15 @@ struct ResultCard: View {
                             .buttonStyle(.voxt(.subtle, size: .compact))
                         Spacer(minLength: 0)
                         if session.feature == .transcribe {
-                            Button {
+                            Button(L("Translate")) {
                                 onHandoff(.translate)
-                            } label: {
-                                Image(systemName: "globe")
-                                    .font(.system(size: 13, weight: .semibold))
                             }
                             .buttonStyle(.voxt(.ghost, size: .compact))
-                            .accessibilityLabel(L("Translate"))
 
-                            Button {
+                            Button(L("Rewrite")) {
                                 onHandoff(.rewrite)
-                            } label: {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 13, weight: .semibold))
                             }
                             .buttonStyle(.voxt(.ghost, size: .compact))
-                            .accessibilityLabel(L("Rewrite"))
                         }
                     }
                     if !session.speech.isEmpty && session.speech != session.result {

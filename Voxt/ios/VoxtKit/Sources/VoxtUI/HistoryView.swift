@@ -2,11 +2,30 @@ import SwiftUI
 import VoxtDesign
 import VoxtKit
 
-/// The finished sessions, newest first.
+/// The finished sessions, newest first, with full-text search and feature filtering.
 struct HistoryView: View {
     @ObservedObject var model: AppModel
     @State private var confirmClear = false
+    @State private var search = ""
+    @State private var filter: Feature?
     @Environment(\.voxtTheme) private var theme
+
+    private var filteredHistory: [HistoryEntry] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.history.filter { entry in
+            if let filter, entry.feature != filter { return false }
+            guard !query.isEmpty else { return true }
+            return entry.result.localizedCaseInsensitiveContains(query)
+                || entry.title.localizedCaseInsensitiveContains(query)
+                || entry.speech.localizedCaseInsensitiveContains(query)
+                || entry.source.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var filteredUnsent: [Take] {
+        guard let filter else { return model.unsent }
+        return model.unsent.filter { $0.feature == filter }
+    }
 
     var body: some View {
         Group {
@@ -16,12 +35,20 @@ struct HistoryView: View {
                     .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
             } else {
                 List {
-                    if !model.unsent.isEmpty {
+                    if !model.history.isEmpty {
                         Section {
-                            ForEach(model.unsent) { take in
+                            filterBar
+                                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                                .listRowBackground(Color.clear)
+                        }
+                    }
+
+                    if !filteredUnsent.isEmpty {
+                        Section {
+                            ForEach(filteredUnsent) { take in
                                 VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
                                     HStack {
-                                        VoxtBadge(take.feature.label, symbol: take.feature.symbol)
+                                        VoxtBadge(take.feature.label)
                                         Spacer()
                                         Text(take.date, style: .relative)
                                             .voxtText(.caption)
@@ -50,7 +77,8 @@ struct HistoryView: View {
                                 .deleteDisabled(model.retryingID == take.id)
                             }
                             .onDelete { offsets in
-                                let ids = Set(offsets.compactMap { model.unsent.indices.contains($0) ? model.unsent[$0].id : nil })
+                                let current = filteredUnsent
+                                let ids = Set(offsets.compactMap { current.indices.contains($0) ? current[$0].id : nil })
                                 if !ids.isEmpty { model.deleteUnsent(ids) }
                             }
                         } header: {
@@ -58,34 +86,46 @@ struct HistoryView: View {
                                 .textCase(nil)
                         }
                     }
-                    ForEach(model.history) { entry in
-                        NavigationLink {
-                            HistoryDetail(entry: entry)
-                        } label: {
-                            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
-                                HStack {
-                                    VoxtBadge(entry.feature.label, symbol: entry.feature.symbol)
-                                    Spacer()
-                                    Text(entry.date, style: .relative)
-                                        .voxtText(.caption)
-                                        .foregroundStyle(theme.colors.textSecondary.color)
-                                }
-                                Text(entry.title.isEmpty ? entry.result : entry.title)
-                                    .voxtText(.body)
-                                    .foregroundStyle(theme.colors.textPrimary.color)
-                                    .lineLimit(3)
-                            }
-                            .padding(.vertical, VoxtSpacing.sp1)
+
+                    if filteredHistory.isEmpty && !model.history.isEmpty {
+                        Section {
+                            VoxtEmptyState(symbol: "magnifyingglass", title: L("No matching history."))
+                                .listRowBackground(Color.clear)
                         }
-                    }
-                    .onDelete { offsets in
-                        let ids = Set(offsets.compactMap { model.history.indices.contains($0) ? model.history[$0].id : nil })
-                        if !ids.isEmpty { model.deleteHistory(ids) }
+                    } else {
+                        Section {
+                            ForEach(filteredHistory) { entry in
+                                NavigationLink {
+                                    HistoryDetail(entry: entry)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                        HStack {
+                                            VoxtBadge(entry.feature.label)
+                                            Spacer()
+                                            Text(entry.date, style: .relative)
+                                                .voxtText(.caption)
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                        }
+                                        Text(entry.title.isEmpty ? entry.result : entry.title)
+                                            .voxtText(.body)
+                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                            .lineLimit(3)
+                                    }
+                                    .padding(.vertical, VoxtSpacing.sp1)
+                                }
+                            }
+                            .onDelete { offsets in
+                                let current = filteredHistory
+                                let ids = Set(offsets.compactMap { current.indices.contains($0) ? current[$0].id : nil })
+                                if !ids.isEmpty { model.deleteHistory(ids) }
+                            }
+                        }
                     }
                 }
                 .voxtGroupedSurface()
             }
         }
+        .searchable(text: $search, prompt: L("Search history"))
         .navigationTitle(L("History"))
         .toolbar {
             if !model.history.isEmpty {
@@ -96,6 +136,40 @@ struct HistoryView: View {
             Button(L("Delete all"), role: .destructive) { model.clearHistory() }
         }
         .onAppear { model.reloadHistory() }
+    }
+
+    private var filterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: VoxtSpacing.sp2) {
+                filterPill(title: L("All"), selected: filter == nil) { filter = nil }
+                ForEach(Feature.allCases) { item in
+                    filterPill(title: item.label, selected: filter == item) { filter = item }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func filterPill(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            VoxtHaptics.selection()
+            action()
+        } label: {
+            Text(title)
+                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? theme.colors.onInk.color : theme.colors.textSecondary.color)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 30)
+                .background(
+                    Capsule().fill(selected ? theme.colors.ink.color : theme.colors.elevatedCard.color)
+                )
+                .overlay {
+                    if !selected {
+                        Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
     }
 
     private func reason(_ take: Take) -> String {
@@ -168,7 +242,7 @@ struct HistoryDetail: View {
             }
             Section {
                 LabeledContent(L("Feature")) {
-                    VoxtBadge(entry.feature.label, symbol: entry.feature.symbol)
+                    VoxtBadge(entry.feature.label)
                 }
                 LabeledContent(L("Date")) {
                     Text(entry.date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)))

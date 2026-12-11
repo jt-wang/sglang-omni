@@ -111,10 +111,11 @@ public struct VoxtIconBadge: View {
     }
 }
 
-/// Settings navigation or value row with monochrome icon badge, title, optional subtitle,
-/// live trailing value preview, and optional monochrome status indicator.
+/// Settings navigation or value row: clean typography-first layout with optional
+/// leading symbol (off by default to avoid repetitive icon fatigue), live trailing
+/// value preview, and optional monochrome status dot.
 public struct VoxtSettingRow: View {
-    public let symbol: String
+    public var symbol: String?
     public let title: String
     public var subtitle: String?
     public var value: String?
@@ -123,7 +124,7 @@ public struct VoxtSettingRow: View {
     @Environment(\.voxtTheme) private var theme
 
     public init(
-        symbol: String,
+        symbol: String? = nil,
         title: String,
         subtitle: String? = nil,
         value: String? = nil,
@@ -138,7 +139,9 @@ public struct VoxtSettingRow: View {
 
     public var body: some View {
         HStack(spacing: VoxtSpacing.sp3) {
-            VoxtIconBadge(symbol)
+            if let symbol {
+                VoxtIconBadge(symbol)
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -303,12 +306,12 @@ public struct VoxtEmptyState<Action: View>: View {
     public var body: some View {
         VStack(spacing: VoxtSpacing.sp3) {
             Image(systemName: symbol)
-                .font(.system(size: 26, weight: .regular))
+                .font(.system(size: 26, weight: .light))
                 .foregroundStyle(theme.colors.textMuted.color)
                 .accessibilityHidden(true)
             Text(title)
-                .voxtText(.cardTitle)
-                .foregroundStyle(theme.colors.textPrimary.color)
+                .voxtText(.callout)
+                .foregroundStyle(theme.colors.textSecondary.color)
                 .multilineTextAlignment(.center)
             if let message, !message.isEmpty {
                 Text(message)

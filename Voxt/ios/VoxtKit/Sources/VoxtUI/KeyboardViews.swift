@@ -33,20 +33,19 @@ struct KeyboardSettings: View {
     var body: some View {
         Form {
             Section {
-                HStack(spacing: VoxtSpacing.sp3) {
-                    VoxtIconBadge("keyboard", prominent: model.keyboardActive)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            VoxtStatusDot(active: model.keyboardActive)
-                            Text(model.keyboardActive ? L("Voxt keyboard is ready") : L("Voxt keyboard"))
-                                .voxtText(.cardTitle)
-                                .foregroundStyle(theme.colors.textPrimary.color)
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp1) {
+                    HStack(spacing: 6) {
+                        if model.keyboardActive {
+                            VoxtStatusDot(active: true)
                         }
-                        Text(L("Speak in any app: the Voxt keyboard types what you say, cleaned up or translated by your language model, like the Voice screen."))
-                            .voxtText(.footnote)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Text(model.keyboardActive ? L("Voxt keyboard is ready") : L("Voxt keyboard"))
+                            .voxtText(.cardTitle)
+                            .foregroundStyle(theme.colors.textPrimary.color)
                     }
+                    Text(L("Speak in any app: the Voxt keyboard types what you say, cleaned up or translated by your language model, like the Voice screen."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.vertical, 4)
             }
@@ -74,6 +73,14 @@ struct KeyboardSettings: View {
                 Text(L("Off: the keyboard turns the microphone on when you first tap it, by opening Voxt."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            Section {
+                Button(L("Set up again")) {
+                    model.setUpOnboardingAgain()
+                }
+                .voxtText(.body)
+                .foregroundStyle(theme.colors.textPrimary.color)
             }
 
             #if os(iOS)

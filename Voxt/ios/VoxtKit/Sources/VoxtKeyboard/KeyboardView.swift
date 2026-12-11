@@ -27,6 +27,7 @@ public struct KeyboardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var stageNamespace
     @State private var touching = false
+    @State private var inviteBreath = false
     @GestureState private var orbPressing = false
     @State private var dragBase: DictationFeature = .transcribe
 
@@ -144,15 +145,23 @@ public struct KeyboardView: View {
                     .voxtGlassID("kb.top", in: stageNamespace)
 
                 case .off, .needsFullAccess:
-                    VoxtStatusPill("Voxt", useGlass: true)
+                    Text("Voxt")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.92) : Color.white.opacity(0.92)))
+                        .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
                         .voxtGlassID("kb.top", in: stageNamespace)
 
                 default:
                     let active = model.stage == .choosing ? model.choice : model.preferredChoice
+                    // Unified monochrome glass capsule matching the main app's mode switcher:
+                    // 1 tap flips between Transcribe and Translate without competing with the mic orb.
                     VoxtSegmentedControl(
                         options: [
-                            VoxtSegmentOption(.transcribe, title: K("Transcribe"), symbol: "waveform"),
-                            VoxtSegmentOption(.translate, title: K("Translate"), symbol: "character.bubble"),
+                            VoxtSegmentOption(.transcribe, title: K("Transcribe")),
+                            VoxtSegmentOption(.translate, title: K("Translate")),
                         ],
                         selection: Binding(
                             get: { active },
@@ -242,23 +251,33 @@ public struct KeyboardView: View {
     private var heroOrb: some View {
         let activeChoosing = model.stage == .choosing
         return ZStack {
+            // Subtle breathing halo gently invites the thumb without visual noise.
             Circle()
-                .fill(theme.colors.orbHalo.color)
-                .frame(width: 88, height: 88)
-                .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : 1)
-                .opacity(activeChoosing ? 1 : 0)
-                .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: level)
+                .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
+                .frame(width: 90, height: 90)
+                .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : (inviteBreath && !reduceMotion ? 1.07 : 0.99))
+                .opacity(activeChoosing ? 0.9 : (inviteBreath && !reduceMotion ? 0.35 : 0.72))
+                .animation(
+                    activeChoosing
+                        ? VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion)
+                        : VoxtMotion.resolved(.easeInOut(duration: 2.6).repeatForever(autoreverses: true), reduceMotion: reduceMotion),
+                    value: activeChoosing ? Double(level) : (inviteBreath ? 1.0 : 0.0)
+                )
 
             Image(systemName: "mic.fill")
-                .font(.system(size: 27, weight: .semibold))
+                .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(theme.colors.onInk.color)
-                .frame(width: 84, height: 84)
-                .voxtGlass(.regular, tint: theme.colors.ink.color, interactive: true, in: Circle())
+                .frame(width: 78, height: 78)
+                .background(Circle().fill(theme.colors.ink.color))
                 .shadow(
-                    color: .black.opacity(touching ? (theme.isDark ? 0.26 : 0.14) : (theme.isDark ? 0.44 : 0.20)),
-                    radius: touching ? 6 : 12,
-                    y: touching ? 2 : 5
+                    color: .black.opacity(touching ? (theme.isDark ? 0.24 : 0.12) : (theme.isDark ? 0.42 : 0.16)),
+                    radius: touching ? 6 : 14,
+                    y: touching ? 2 : 6
                 )
+        }
+        .onAppear {
+            guard !reduceMotion else { return }
+            inviteBreath = true
         }
         .scaleEffect(touching && !reduceMotion ? 0.93 : 1.0)
         .animation(VoxtMotion.resolved(.spring(response: 0.22, dampingFraction: 0.72), reduceMotion: reduceMotion), value: touching)
@@ -439,30 +458,29 @@ public struct KeyboardView: View {
 
     private var offStage: some View {
         VStack(spacing: 10) {
-            Image(systemName: "mic")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(theme.colors.textSecondary.color)
-                .frame(width: 44, height: 44)
-                .voxtGlass(.regular, in: Circle())
-
-            Text(K("Open Voxt once to keep voice input ready in any app."))
-                .font(.system(size: 12.5))
-                .foregroundStyle(theme.colors.textSecondary.color)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .padding(.horizontal, VoxtSpacing.sp6)
-
+            // Outlined mic in the exact thumb position signals "tap once to wake Voxt" without a wall of text.
             Button {
                 VoxtHaptics.mediumImpact()
                 model.activateApp()
             } label: {
-                HStack(spacing: 6) {
-                    Text(K("Open Voxt"))
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 11.5, weight: .bold))
-                }
+                Image(systemName: "mic")
+                    .font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .frame(width: 78, height: 78)
+                    .background(Circle().fill(theme.isDark ? Color(white: 0.14, opacity: 0.92) : Color.white.opacity(0.95)))
+                    .overlay(Circle().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.standard))
+                    .shadow(color: .black.opacity(theme.isDark ? 0.34 : 0.08), radius: 10, y: 4)
             }
-            .buttonStyle(.voxt(.primary, size: .regular))
+            .buttonStyle(.plain)
+            .accessibilityLabel(K("Open Voxt"))
+
+            Text(K("Open Voxt once to keep voice input ready in any app."))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .multilineTextAlignment(.center)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, VoxtSpacing.sp5)
         }
     }
 
@@ -508,56 +526,65 @@ public struct KeyboardView: View {
         return base
     }
 
-    // MARK: - Bottom Liquid Glass Utility Dock
+    // MARK: - Bottom Compact Utility Dock (Circular Auxiliary Keys + Mini Rounded Space Pill)
 
     private var dock: some View {
         let returnLabel = returnKeyTitle ?? K("Return")
-        return VoxtGlassContainer(spacing: 8) {
-            HStack(spacing: 6) {
+        let keySize: CGFloat = 38
+        return VoxtGlassContainer(spacing: 10) {
+            HStack(spacing: 10) {
                 if showsNextKeyboard {
                     #if os(iOS)
                     if let makeNextKeyboardButton {
                         NativeNextKeyboardKey(
                             accessibilityLabel: K("Next keyboard"),
+                            diameter: keySize,
                             makeButton: makeNextKeyboardButton
                         )
-                        .frame(width: 48, height: 46)
+                        .frame(width: keySize, height: keySize)
                     } else {
-                        VoxtDockKey(style: .standard, width: 48, height: 46, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
+                        VoxtDockKey(style: .standard, width: keySize, height: keySize, isCapsule: true, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
                             Image(systemName: "globe")
-                                .font(.system(size: 17, weight: .medium))
+                                .font(.system(size: 15.5, weight: .medium))
                         }
                     }
                     #else
-                    VoxtDockKey(style: .standard, width: 48, height: 46, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
+                    VoxtDockKey(style: .standard, width: keySize, height: keySize, isCapsule: true, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
                         Image(systemName: "globe")
-                            .font(.system(size: 17, weight: .medium))
+                            .font(.system(size: 15.5, weight: .medium))
                     }
                     #endif
                 }
 
-                VoxtDockKey(style: .prominent, height: 46, accessibilityLabel: K("space"), action: { model.type(" ") }) {
+                Spacer(minLength: 4)
+
+                VoxtDockKey(style: .standard, width: 128, height: keySize, isCapsule: true, accessibilityLabel: K("space"), action: { model.type(" ") }) {
                     Text(K("space"))
-                        .font(.system(size: 14.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
 
-                VoxtRepeatingDockKey(width: 54, height: 46, accessibilityLabel: K("Delete"), action: model.deleteBackward)
+                Spacer(minLength: 4)
 
-                VoxtDockKey(
-                    style: returnKeyProminent ? .ink : .standard,
-                    width: 78,
-                    height: 46,
-                    accessibilityLabel: returnLabel,
-                    action: { model.type("\n") }
-                ) {
-                    Text(returnLabel)
-                        .font(.system(size: 14.5, weight: returnKeyProminent ? .semibold : .medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                HStack(spacing: 8) {
+                    VoxtRepeatingDockKey(width: keySize, height: keySize, isCapsule: true, accessibilityLabel: K("Delete"), action: model.deleteBackward)
+
+                    VoxtDockKey(
+                        style: returnKeyProminent ? .ink : .standard,
+                        width: keySize,
+                        height: keySize,
+                        isCapsule: true,
+                        accessibilityLabel: returnLabel,
+                        action: { model.type("\n") }
+                    ) {
+                        Image(systemName: returnKeyProminent ? "arrow.up" : "return")
+                            .font(.system(size: 15, weight: returnKeyProminent ? .bold : .medium))
+                    }
                 }
             }
+            .padding(.horizontal, 6)
         }
-        .frame(height: 46)
+        .frame(height: keySize)
     }
 
     private var level: Float {
@@ -586,6 +613,7 @@ public struct KeyboardView: View {
 /// so long-pressing the globe key opens the native iOS keyboard switcher (learned from Voxt 1.x).
 private struct NativeNextKeyboardKey: UIViewRepresentable {
     let accessibilityLabel: String
+    let diameter: CGFloat
     let makeButton: () -> UIButton
     @Environment(\.voxtTheme) private var theme
 
@@ -614,11 +642,11 @@ private struct NativeNextKeyboardKey: UIViewRepresentable {
     }
 
     private func applyStyle(to button: UIButton) {
-        let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        let config = UIImage.SymbolConfiguration(pointSize: 15.5, weight: .medium)
         button.setImage(UIImage(systemName: "globe", withConfiguration: config), for: .normal)
         button.tintColor = UIColor(theme.colors.textPrimary.color)
         button.backgroundColor = UIColor(theme.colors.keySurface.color)
-        button.layer.cornerRadius = VoxtRadius.key
+        button.layer.cornerRadius = diameter / 2
         button.layer.cornerCurve = .continuous
         button.layer.borderWidth = VoxtBorder.hairline
         button.layer.borderColor = UIColor(theme.colors.chromeHairline.color).cgColor

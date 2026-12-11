@@ -107,9 +107,9 @@ public struct VoxtDesignCatalogView: View {
                         }
                         VoxtCard(surface: .elevated, padding: VoxtSpacing.sp3) {
                             VStack(spacing: VoxtSpacing.sp3) {
-                                VoxtSettingRow(symbol: "sparkles", title: "Language models", value: "OpenAI · gpt-4o-mini", statusActive: true)
+                                VoxtSettingRow(title: "Language models", value: "OpenAI · gpt-4o-mini", statusActive: true)
                                 Divider()
-                                VoxtSettingRow(symbol: "waveform", title: "Speech models", value: "On-Device", statusActive: true)
+                                VoxtSettingRow(title: "Speech models", value: "On-Device", statusActive: true)
                             }
                         }
                         VoxtCard(surface: .filled, padding: VoxtSpacing.sp3) {

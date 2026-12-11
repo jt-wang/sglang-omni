@@ -1,6 +1,11 @@
 import SwiftUI
 import Testing
+import VoxtBridge
 @testable import VoxtDesign
+@testable import VoxtKeyboard
+#if os(macOS)
+import AppKit
+#endif
 
 /// Verifies all 8 selectable component families in `VoxtDesign`.
 @Suite struct VoxtDesignComponentsTests {
@@ -38,4 +43,53 @@ import Testing
         #expect(opt.title == "Transcribe")
         #expect(opt.symbol == "waveform")
     }
+
+    #if os(macOS)
+    @MainActor
+    private final class PreviewTextInput: TextInput {
+        var documentIdentifier: UUID? = UUID()
+        var documentContextBeforeInput: String?
+        var documentContextAfterInput: String?
+        var selectedText: String?
+        func insertText(_ text: String) {}
+        func deleteBackward() {}
+    }
+
+    @Test @MainActor func keyboardViewRendersSnapshotsWhenRequested() throws {
+        guard let dir = ProcessInfo.processInfo.environment["VOXT_RENDER_KEYBOARD_DIR"], !dir.isEmpty else {
+            return
+        }
+        let outDir = URL(fileURLWithPath: dir, isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        func writeSnapshot(_ view: some View, name: String, dark: Bool) throws {
+            let bg = dark ? Color(red: 0.086, green: 0.086, blue: 0.094) : Color(red: 0.922, green: 0.922, blue: 0.937)
+            let wrapped = view
+                .frame(width: 393, height: 258)
+                .background(bg)
+                .environment(\.colorScheme, dark ? .dark : .light)
+            let renderer = ImageRenderer(content: wrapped)
+            renderer.scale = 3.0
+            guard let cgImage = renderer.cgImage else { return }
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try png.write(to: outDir.appendingPathComponent(name))
+            }
+        }
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("kb-snap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let channel = DictationChannel(directory: tmp, name: "test.voxt.keyboard")
+        try channel.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(60)))
+
+        let readyModel = KeyboardModel(channel: channel, input: PreviewTextInput(), openApp: { _ in })
+        let offModel = KeyboardModel(channel: DictationChannel(directory: tmp.appendingPathComponent("off"), name: "test.voxt.off"), input: PreviewTextInput(), openApp: { _ in })
+
+        try writeSnapshot(KeyboardView(model: readyModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Send", returnKeyProminent: true), name: "kb-ready-light.png", dark: false)
+        try writeSnapshot(KeyboardView(model: readyModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Send", returnKeyProminent: true), name: "kb-ready-dark.png", dark: true)
+        try writeSnapshot(KeyboardView(model: offModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Return", returnKeyProminent: false), name: "kb-off-light.png", dark: false)
+        try writeSnapshot(KeyboardView(model: offModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Return", returnKeyProminent: false), name: "kb-off-dark.png", dark: true)
+    }
+    #endif
 }

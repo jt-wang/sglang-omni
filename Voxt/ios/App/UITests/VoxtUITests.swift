@@ -29,6 +29,7 @@ final class VoxtUITests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN"]
+        app.launchEnvironment["VOXT_TEST_ONBOARDING"] = "done"
         app.launch()
     }
 
@@ -41,6 +42,18 @@ final class VoxtUITests: XCTestCase {
         snap("settings")
         app.swipeUp()
         snap("settings-bottom")
+    }
+
+    func test0OnboardingStepsShowAllFourScreens() {
+        for step in ["welcome", "addKeyboard", "fullAccess", "tryIt"] {
+            let onboardingApp = XCUIApplication()
+            onboardingApp.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN"]
+            onboardingApp.launchEnvironment["VOXT_TEST_ONBOARDING"] = step
+            onboardingApp.launch()
+            XCTAssertTrue(onboardingApp.staticTexts["onboarding.title"].waitForExistence(timeout: 5), "onboarding step \(step) should show title")
+            snap("onboarding-\(step)", in: onboardingApp)
+            onboardingApp.terminate()
+        }
     }
 
     func test1LanguageModelConnectsToTheServer() {
@@ -79,7 +92,7 @@ final class VoxtUITests: XCTestCase {
     }
 
     func test2TranslateTypedText() {
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 1).tap()
+        selectFeature("translate")
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         source.tap()
@@ -115,7 +128,7 @@ final class VoxtUITests: XCTestCase {
         snap("speech-remote")
 
         tab(0)
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 0).tap()
+        selectFeature("transcribe")
         let record = app.buttons["voice.record"]
         startRecording(record)
         sleep(2)
@@ -238,8 +251,14 @@ final class VoxtUITests: XCTestCase {
 
     private func transcribeButton() -> XCUIElement {
         tab(0)
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 0).tap()
+        selectFeature("transcribe")
         return app.buttons["voice.record"]
+    }
+
+    private func selectFeature(_ rawValue: String) {
+        let button = app.buttons["voice.feature.\(rawValue)"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "voice feature \(rawValue) should exist")
+        button.tap()
     }
 
     private var retryButtons: XCUIElementQuery { app.buttons.matching(identifier: t("Retry", "重试")) }
@@ -273,7 +292,7 @@ final class VoxtUITests: XCTestCase {
 
     private func focusTranslateSource() -> XCUIElement {
         tab(0)
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 1).tap()
+        selectFeature("translate")
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5), "Translate should show the source editor")
         var keyboardShown = false
@@ -366,11 +385,9 @@ final class VoxtUITests: XCTestCase {
         swipeTo(row, in: app, named: "settings.keyboard")
         row.tap()
         let ready = app.switches["keyboard.ready"]
-        // Below the steps: off a small screen while the banner shows.
         swipeTo(ready, in: app, named: "keyboard.ready")
         XCTAssertTrue(ready.waitForExistence(timeout: 5), "keyboard settings should show Ready when Voxt opens")
         if ready.value as? String == "0" {
-            // As in Settings, the toggle itself is a switch inside the labelled one.
             let toggle = ready.switches.firstMatch
             if toggle.exists {
                 toggle.tap()
@@ -381,6 +398,10 @@ final class VoxtUITests: XCTestCase {
         XCTAssertTrue(until(5) { ready.value as? String == "1" }, "the session should start when Voxt opens")
         app.terminate()
         app.launch()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if springboard.alerts.firstMatch.waitForExistence(timeout: 3) {
+            springboard.alerts.firstMatch.buttons.allElementsBoundByIndex.last?.tap()
+        }
         sleep(2)
     }
 
@@ -457,7 +478,7 @@ final class VoxtUITests: XCTestCase {
     }
 
     private func rewrite(source text: String?) {
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 2).tap()
+        selectFeature("rewrite")
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         if let text {

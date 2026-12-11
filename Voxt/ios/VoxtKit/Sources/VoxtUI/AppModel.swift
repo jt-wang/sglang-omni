@@ -28,6 +28,13 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var speechPresets: [SpeechPreset] = []
     @Published public private(set) var languages: [Language] = []
     private var languagesByCode: [String: Language] = [:]
+    /// Optional desktop sync backend (dictionary, snippets, preferences). Nil when standalone.
+    public let syncProvider: SettingsSyncProvider?
+    @Published public private(set) var syncStatus: VoxtSyncStatus = .localOnly
+    /// True when the Voxt keyboard extension is enabled in iOS Settings → Keyboards.
+    @Published public private(set) var isKeyboardAddedInSystem = false
+    /// Persisted first-open walkthrough progress (ported from Voxt Mobile 1.x).
+    @Published public private(set) var onboarding: OnboardingProgress
     @Published public private(set) var history: [HistoryEntry] = []
     /// Takes whose text has not been delivered.
     @Published public private(set) var unsent: [Take] = []
@@ -42,6 +49,7 @@ public final class AppModel: ObservableObject {
     private let channel: DictationChannel?
     private let settingsStore: SettingsStore
     private let historyStore: HistoryStore
+    private let defaults: UserDefaults
     let takes: TakeStore
     /// The session that retries takes from History.
     private let retrying: VoiceSession
@@ -50,11 +58,16 @@ public final class AppModel: ObservableObject {
 
     public init(core: CoreService, keys: KeyStore, recorder: AudioRecorder & MicrophoneHolder, directory: URL,
                 saveDelay: Duration = .milliseconds(500), channel: DictationChannel? = nil,
+                syncProvider: SettingsSyncProvider? = nil,
+                defaults: UserDefaults = .standard,
                 microphoneAllowed: @escaping @Sendable () async -> Bool) {
         self.saveDelay = saveDelay
         self.core = core
         self.keys = keys
         self.channel = channel
+        self.syncProvider = syncProvider
+        self.defaults = defaults
+        self.syncStatus = syncProvider == nil ? .localOnly : .idle(lastSynced: nil)
         settingsStore = SettingsStore(directory: directory)
         historyStore = HistoryStore(directory: directory)
         takes = TakeStore(directory: directory.appendingPathComponent("Takes", isDirectory: true))
@@ -63,6 +76,13 @@ public final class AppModel: ObservableObject {
         UILanguage.current = loaded.general.language
         try? channel?.setLanguage(loaded.general.language)
         settings = loaded
+        let initialHistory = historyStore.entries()
+        let initialKeyboardAdded = Self.detectKeyboardInSystem()
+        isKeyboardAddedInSystem = initialKeyboardAdded
+        onboarding = OnboardingProgress.load(
+            from: defaults,
+            alreadySetUp: !initialHistory.isEmpty || initialKeyboardAdded || loaded.keyboard.ready
+        )
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
         var env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: historyStore,
                                      speech: SessionEnvironment.speechEngine(core: core, scratch: scratch),
@@ -70,7 +90,7 @@ public final class AppModel: ObservableObject {
         env.takes = takes
         session = VoiceSession(environment: env, feature: loaded.lastFeature, settings: { loaded })
         retrying = VoiceSession(environment: env, settings: { loaded })
-        history = historyStore.entries()
+        history = initialHistory
         unsent = takes.takes()
         // The keyboard has a session of its own so its state is independent of the
         // Voice screen, while both share one MicRecorder (recording is exclusive).
@@ -107,11 +127,50 @@ public final class AppModel: ObservableObject {
                         channel: DictationChannel.shared(), microphoneAllowed: { await MicRecorder.requestPermission() })
     }
 
-    /// The app came to the screen: turns the keyboard's session on when the
-    /// user opted into Ready when Voxt opens in Settings → Voxt keyboard.
+    /// The app came to the screen: refreshes system keyboard detection and turns
+    /// the keyboard's session on when opted into Ready when Voxt opens.
     public func readyKeyboard() async {
+        refreshKeyboardInstallation()
         guard settings.keyboard.ready else { return }
         await dictation?.activate()
+    }
+
+    /// Activates the background keyboard dictation session now and remembers
+    /// the opt-in for future foreground launches.
+    public func activateKeyboardNow() async {
+        settings.keyboard.ready = true
+        saveNow()
+        await dictation?.activate()
+    }
+
+    /// Checks whether the Voxt keyboard extension is listed in iOS's active keyboard list.
+    public func refreshKeyboardInstallation() {
+        isKeyboardAddedInSystem = Self.detectKeyboardInSystem()
+    }
+
+    private static func detectKeyboardInSystem() -> Bool {
+        #if os(iOS)
+        let bundlePrefix = (Bundle.main.bundleIdentifier ?? "io.jingtao.voxtmobile") + "."
+        let installed = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") ?? []
+        return installed.contains { $0.hasPrefix(bundlePrefix) }
+        #else
+        return false
+        #endif
+    }
+
+    public func advanceOnboarding() {
+        onboarding.advance()
+        onboarding.save(to: defaults)
+    }
+
+    public func finishOnboarding() {
+        onboarding.finish()
+        onboarding.save(to: defaults)
+    }
+
+    public func setUpOnboardingAgain() {
+        onboarding.setUpAgain()
+        onboarding.save(to: defaults)
     }
 
     /// Turns the keyboard's session off and disables auto-ready on future
@@ -229,6 +288,32 @@ public final class AppModel: ObservableObject {
     /// True while the background keyboard dictation host is holding the microphone.
     var keyboardActive: Bool {
         dictation?.active == true
+    }
+
+    /// Exports syncable dictionary, snippets, and preferences for desktop sync.
+    public func makeSyncSnapshot(scopes: Set<VoxtSyncScope> = Set(VoxtSyncScope.allCases)) -> VoxtSyncSnapshot {
+        VoxtSyncSnapshot.capture(from: settings, scopes: scopes)
+    }
+
+    /// Applies an incoming desktop sync snapshot while preserving local API keys and device state.
+    public func applySyncSnapshot(_ snapshot: VoxtSyncSnapshot) {
+        snapshot.apply(to: &settings)
+        saveNow()
+    }
+
+    /// Runs a bidirectional pull/push cycle when a `SettingsSyncProvider` is attached.
+    public func syncWithDesktop() async {
+        guard let provider = syncProvider else { return }
+        syncStatus = .syncing
+        do {
+            if let incoming = try await provider.pullSnapshot() {
+                applySyncSnapshot(incoming)
+            }
+            try await provider.pushSnapshot(makeSyncSnapshot(scopes: provider.supportedScopes))
+            syncStatus = .idle(lastSynced: Date())
+        } catch {
+            syncStatus = .failed(error.localizedDescription)
+        }
     }
 
     /// Locale for SwiftUI's environment, matching settings.general.language.

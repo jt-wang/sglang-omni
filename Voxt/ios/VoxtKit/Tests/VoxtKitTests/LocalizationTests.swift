@@ -83,6 +83,11 @@ import VoxtBridge
         for value in zh.values {
             #expect(!value.contains("语音模型"), "speech models are 语音识别模型: \(value)")
         }
+        for (module, _) in Self.modules {
+            for (key, value) in try Self.table("zh-Hans", in: module) {
+                #expect(!value.contains("输"), "avoid '输' in Chinese copy (\(key)): \(value)")
+            }
+        }
     }
 
     @Test func appLocalizationMatchesAndResolvesLanguages() {
