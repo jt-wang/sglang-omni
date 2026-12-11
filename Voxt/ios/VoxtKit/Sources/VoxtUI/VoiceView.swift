@@ -91,7 +91,7 @@ struct VoiceView: View {
                     .voxtText(.caption)
                     .foregroundStyle(theme.colors.textMuted.color)
             }
-            Text(L("Your transcripts appear here."))
+            Text(L("Tap below to record a voice note."))
                 .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(theme.colors.textSecondary.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -308,7 +308,6 @@ struct VoiceView: View {
                             style: .glass,
                             isEnabled: !session.isBusy
                         )
-                        .accessibilityIdentifier("voice.feature")
                     }
 
                     VoxtGlassContainer(spacing: 14) {

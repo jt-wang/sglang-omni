@@ -385,11 +385,9 @@ final class VoxtUITests: XCTestCase {
         swipeTo(row, in: app, named: "settings.keyboard")
         row.tap()
         let ready = app.switches["keyboard.ready"]
-        // Below the steps: off a small screen while the banner shows.
         swipeTo(ready, in: app, named: "keyboard.ready")
         XCTAssertTrue(ready.waitForExistence(timeout: 5), "keyboard settings should show Ready when Voxt opens")
         if ready.value as? String == "0" {
-            // As in Settings, the toggle itself is a switch inside the labelled one.
             let toggle = ready.switches.firstMatch
             if toggle.exists {
                 toggle.tap()
@@ -400,6 +398,10 @@ final class VoxtUITests: XCTestCase {
         XCTAssertTrue(until(5) { ready.value as? String == "1" }, "the session should start when Voxt opens")
         app.terminate()
         app.launch()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if springboard.alerts.firstMatch.waitForExistence(timeout: 3) {
+            springboard.alerts.firstMatch.buttons.allElementsBoundByIndex.last?.tap()
+        }
         sleep(2)
     }
 

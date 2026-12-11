@@ -120,6 +120,7 @@
 "Ready when Voxt opens" = "打开 Voxt 时就绪";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "关闭后：第一次点键盘上的麦克风时，会打开 Voxt 来开启麦克风。";
 "Guide" = "使用说明";
+"Tap below to record a voice note." = "点按下方麦克风，随时记录一条语音笔记。";
 "Tap to speak" = "点按开始说话";
 "Speak to translate" = "开口翻译";
 "Speak instruction" = "说出改写指令";

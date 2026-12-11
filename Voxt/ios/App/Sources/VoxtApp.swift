@@ -21,10 +21,8 @@ struct VoxtApp: App {
             } else {
                 model.saveNow() // settings typed just before leaving
             }
-            // The Voice screen's session does not record in the background (the keyboard's has its own).
-            if phase == .background && (model.session.state == .starting || model.session.state == .recording) {
-                model.session.cancel()
-            }
+            // Keep active Voice screen recordings running across screen lock / background
+            // (UIBackgroundModes=audio + TakeStore periodic flush preserve the raw audio).
         }
     }
 }

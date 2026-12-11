@@ -89,6 +89,7 @@ public struct VoxtDockKey<Label: View>: View {
     public var style: VoxtKeyStyle
     public var width: CGFloat?
     public var height: CGFloat
+    public var isCapsule: Bool
     public var accessibilityLabel: String
     public var action: () -> Void
     @ViewBuilder public var label: () -> Label
@@ -99,6 +100,7 @@ public struct VoxtDockKey<Label: View>: View {
         style: VoxtKeyStyle = .standard,
         width: CGFloat? = nil,
         height: CGFloat = 46,
+        isCapsule: Bool = false,
         accessibilityLabel: String,
         action: @escaping () -> Void,
         @ViewBuilder label: @escaping () -> Label
@@ -106,13 +108,15 @@ public struct VoxtDockKey<Label: View>: View {
         self.style = style
         self.width = width
         self.height = height
+        self.isCapsule = isCapsule
         self.accessibilityLabel = accessibilityLabel
         self.action = action
         self.label = label
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: VoxtRadius.key, style: .continuous)
+        let radius = isCapsule ? height / 2 : VoxtRadius.key
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Button {
             VoxtHaptics.keyClick()
             VoxtHaptics.lightImpact()
@@ -125,14 +129,19 @@ public struct VoxtDockKey<Label: View>: View {
 
             switch style {
             case .standard:
-                content.voxtGlass(.regular, interactive: true, in: shape)
+                content
+                    .background(shape.fill(theme.isDark ? Color(white: 0.16, opacity: 0.92) : Color.white.opacity(0.94)))
+                    .overlay(shape.strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+                    .shadow(color: Color.black.opacity(theme.isDark ? 0.28 : 0.06), radius: 4, y: 1.5)
             case .prominent:
                 content
                     .background(shape.fill(theme.colors.keyProminent.color))
                     .overlay(shape.strokeBorder(theme.colors.chromeHairline.color, lineWidth: VoxtBorder.hairline))
                     .shadow(color: Color.black.opacity(theme.isDark ? 0.25 : 0.08), radius: 2, y: 1)
             case .ink:
-                content.background(shape.fill(theme.colors.ink.color))
+                content
+                    .background(shape.fill(theme.colors.ink.color))
+                    .shadow(color: Color.black.opacity(theme.isDark ? 0.34 : 0.14), radius: 6, y: 2)
             }
         }
         .buttonStyle(VoxtTactilePressStyle())
@@ -146,6 +155,7 @@ public struct VoxtRepeatingDockKey: View {
     public var symbol: String
     public var width: CGFloat
     public var height: CGFloat
+    public var isCapsule: Bool
     public var accessibilityLabel: String
     public var action: () -> Void
 
@@ -158,23 +168,28 @@ public struct VoxtRepeatingDockKey: View {
         symbol: String = "delete.left",
         width: CGFloat = 54,
         height: CGFloat = 46,
+        isCapsule: Bool = false,
         accessibilityLabel: String,
         action: @escaping () -> Void
     ) {
         self.symbol = symbol
         self.width = width
         self.height = height
+        self.isCapsule = isCapsule
         self.accessibilityLabel = accessibilityLabel
         self.action = action
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: VoxtRadius.key, style: .continuous)
+        let radius = isCapsule ? height / 2 : VoxtRadius.key
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Image(systemName: symbol)
-            .font(.system(size: 17, weight: .medium))
+            .font(.system(size: isCapsule ? 15.5 : 17, weight: .medium))
             .foregroundStyle(theme.colors.textPrimary.color)
             .frame(width: width, height: height)
-            .voxtGlass(.regular, interactive: true, in: shape)
+            .background(shape.fill(theme.isDark ? Color(white: 0.16, opacity: 0.92) : Color.white.opacity(0.94)))
+            .overlay(shape.strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+            .shadow(color: Color.black.opacity(theme.isDark ? 0.28 : 0.06), radius: 4, y: 1.5)
             .scaleEffect(pressed && !reduceMotion ? 0.95 : 1.0)
             .animation(VoxtMotion.resolved(VoxtMotion.press, reduceMotion: reduceMotion), value: pressed)
             .contentShape(shape)
