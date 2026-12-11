@@ -2,15 +2,13 @@ import SwiftUI
 import VoxtDesign
 import VoxtKit
 
-/// The Voice screen: clean, single-hand monochrome + Liquid Glass voice workspace
-/// built strictly around Voxt's core capabilities (Transcribe, Translate, Rewrite).
+/// The Voice screen: pure monochrome + native Liquid Glass minimalism.
 ///
-/// Layout:
-/// - Pure top bar (only `Cancel` when busy — zero toolbar clutter, zero double glass).
-/// - Calm middle workspace: idle prompt or latest transcript in Transcribe;
-///   source text box in Translate/Rewrite; crisp result card when done.
-/// - Unified bottom thumb zone: compact native mode switcher + balanced Liquid Glass
-///   mic pill that morphs smoothly into a live waveform bar while recording.
+/// Architectural layout:
+/// - Clean top bar (only `Cancel` while busy — zero toolbar clutter, zero double glass).
+/// - Text-only `Transcribe | Translate | Rewrite` segmented bar.
+/// - Generous breathing room centered on Voxt's sculptural circular Liquid Glass mic orb
+///   (zero marketing slogans), morphing in-place to a live waveform capsule while recording.
 struct VoiceView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var session: VoiceSession
@@ -20,13 +18,67 @@ struct VoiceView: View {
     @FocusState private var editing: Bool
     @Namespace private var stageNamespace
     @Environment(\.voxtTheme) private var theme
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        Group {
+            if isPureIdleTranscribe {
+                pureTranscribeStage
+            } else {
+                workspaceScrollStage
+            }
+        }
+        .background(theme.colors.canvas.color.ignoresSafeArea())
+        .navigationTitle("Voxt")
+        .inlineTitle()
+        .toolbar {
+            if session.isBusy {
+                Button(L("Cancel"), role: .cancel) { session.cancel() }
+            }
+        }
+    }
+
+    /// True when on Transcribe with no active result or error — gives the sculptural orb true centered presence.
+    private var isPureIdleTranscribe: Bool {
+        session.feature == .transcribe && session.result.isEmpty && !hasError
+    }
+
+    private var hasError: Bool {
+        if case .failed = session.state { return true }
+        return false
+    }
+
+    // MARK: - Centered Sculptural Transcribe Stage
+
+    private var pureTranscribeStage: some View {
+        VStack(spacing: 0) {
+            modePicker
+                .padding(.horizontal, VoxtSpacing.gutter)
+                .padding(.top, VoxtSpacing.sp3)
+
+            Spacer(minLength: VoxtSpacing.sp5)
+
+            voiceStageControl
+
+            Spacer(minLength: VoxtSpacing.sp5)
+
+            if let latest = model.history.first, !session.isBusy {
+                latestTranscriptCard(latest)
+                    .padding(.horizontal, VoxtSpacing.gutter)
+                    .padding(.bottom, VoxtSpacing.sp4)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Workspace Stage (Translate / Rewrite / Result / Error)
+
+    private var workspaceScrollStage: some View {
         ZStack(alignment: .bottom) {
             ScrollView {
-                VStack(spacing: VoxtSpacing.sp5) {
+                VStack(spacing: VoxtSpacing.sp4) {
+                    modePicker
+
                     if session.feature != .transcribe {
                         composerSection
                     }
@@ -49,87 +101,150 @@ struct VoiceView: View {
                     if case .failed(let problem) = session.state {
                         VoxtNotice(tone: .error, message: problem.message, messageIdentifier: "voice.status")
                     }
-
-                    if shouldShowIdleCanvas {
-                        idleCanvas
-                    }
                 }
                 .padding(.horizontal, VoxtSpacing.gutter)
-                .padding(.top, VoxtSpacing.sp4)
-                .padding(.bottom, 176)
+                .padding(.top, VoxtSpacing.sp3)
+                .padding(.bottom, 164)
             }
             .scrollDismissesKeyboard(.interactively)
 
-            floatingVoiceStage
-        }
-        .background(theme.colors.canvas.color.ignoresSafeArea())
-        .navigationTitle("Voxt")
-        .inlineTitle()
-        .toolbar {
-            if session.isBusy {
-                Button(L("Cancel"), role: .cancel) { session.cancel() }
-            }
-        }
-        .onAppear {
-            model.refreshKeyboardInstallation()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                model.refreshKeyboardInstallation()
+            if editing && !session.isBusy {
+                keyboardAccessoryBar
+            } else {
+                voiceStageControl
+                    .padding(.horizontal, VoxtSpacing.gutter)
+                    .padding(.bottom, VoxtSpacing.sp4)
             }
         }
     }
 
-    // MARK: - Calm Idle Canvas (Transcribe at rest)
+    // MARK: - Mode Picker
 
-    private var shouldShowIdleCanvas: Bool {
-        session.feature == .transcribe && session.state == .idle && session.result.isEmpty
+    private var modePicker: some View {
+        Picker(L("Feature"), selection: $session.feature) {
+            ForEach(Feature.allCases) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("voice.feature")
+        .disabled(session.isBusy)
+        .onChange(of: session.feature) { _, feature in
+            model.settings.lastFeature = feature
+            session.clearConversation()
+        }
     }
 
-    private var idleCanvas: some View {
-        VStack(spacing: VoxtSpacing.sp5) {
-            VStack(spacing: VoxtSpacing.sp2) {
-                Text(L("Speak naturally"))
-                    .font(.system(size: 25, weight: .semibold))
-                    .tracking(-0.4)
-                    .foregroundStyle(theme.colors.textPrimary.color)
-                    .multilineTextAlignment(.center)
+    // MARK: - Sculptural Circular Liquid Glass Voice Control
 
-                Text(L("Speak, and Voxt writes it down, cleaned up by your language model."))
-                    .voxtText(.callout)
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 276)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, VoxtSpacing.sp6)
+    private var voiceStageControl: some View {
+        VStack(spacing: VoxtSpacing.sp3) {
+            activeStatusPill
 
-            if let latest = model.history.first {
-                latestTranscriptCard(latest)
-            } else if !model.isKeyboardAddedInSystem && !model.keyboardActive {
-                NavigationLink {
-                    KeyboardSettings(model: model)
-                } label: {
-                    HStack(spacing: VoxtSpacing.sp2) {
-                        Text(L("Set up Voxt keyboard"))
-                            .voxtText(.footnote)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(theme.colors.textMuted.color)
+            VoxtGlassContainer(spacing: 18) {
+                switch session.state {
+                case .recording:
+                    HStack(spacing: VoxtSpacing.sp4) {
+                        VoxtIconButton(
+                            symbol: "xmark",
+                            style: .glass,
+                            diameter: 48,
+                            accessibilityLabel: L("Cancel")
+                        ) {
+                            VoxtHaptics.lightImpact()
+                            session.cancel()
+                        }
+                        .voxtGlassID("voice.stage.cancel", in: stageNamespace)
+
+                        VoxtVoiceCaptureCapsule(
+                            mode: .recording(levels: session.levels, level: session.level),
+                            width: 196,
+                            height: 74,
+                            accessibilityLabel: L("Stop recording")
+                        ) {
+                            VoxtHaptics.mediumImpact()
+                            session.stop()
+                        }
+                        .accessibilityIdentifier("voice.record")
+
+                        Color.clear.frame(width: 48, height: 48)
                     }
-                    .padding(.horizontal, VoxtSpacing.sp4)
-                    .padding(.vertical, 10)
-                    .background(
-                        Capsule()
-                            .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-                    )
+
+                case .starting, .recognizing, .composing:
+                    HStack(spacing: VoxtSpacing.sp4) {
+                        VoxtIconButton(
+                            symbol: "xmark",
+                            style: .glass,
+                            diameter: 48,
+                            accessibilityLabel: L("Cancel")
+                        ) {
+                            VoxtHaptics.lightImpact()
+                            session.cancel()
+                        }
+                        .voxtGlassID("voice.stage.cancel", in: stageNamespace)
+
+                        VoxtVoiceCaptureCapsule(
+                            mode: .processing(label: processingShortLabel),
+                            width: 196,
+                            height: 74,
+                            accessibilityLabel: L("Cancel")
+                        ) {
+                            session.cancel()
+                        }
+                        .accessibilityIdentifier("voice.record")
+
+                        Color.clear.frame(width: 48, height: 48)
+                    }
+
+                case .idle, .done, .failed:
+                    VoxtMicOrb(
+                        state: .idle,
+                        style: .glassRing,
+                        diameter: 88,
+                        accessibilityLabel: L("Start recording")
+                    ) {
+                        editing = false
+                        VoxtHaptics.mediumImpact()
+                        Task { await session.start() }
+                    }
+                    .accessibilityIdentifier("voice.record")
                 }
-                .buttonStyle(.plain)
+            }
+            .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: session.state)
+
+            if !session.isBusy && isPureIdleTranscribe {
+                Text(L("Tap to speak"))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
+        .frame(maxWidth: .infinity)
     }
+
+    private var keyboardAccessoryBar: some View {
+        VoxtGlassContainer(spacing: 12) {
+            HStack(spacing: VoxtSpacing.sp3) {
+                Button(L("Done")) {
+                    editing = false
+                }
+                .buttonStyle(.voxt(.glass, size: .compact))
+
+                Spacer(minLength: VoxtSpacing.sp2)
+
+                VoxtMicOrb(
+                    state: .idle,
+                    style: .compact,
+                    accessibilityLabel: L("Start recording")
+                ) {
+                    editing = false
+                    Task { await session.start() }
+                }
+                .accessibilityIdentifier("voice.record")
+            }
+        }
+        .padding(.horizontal, VoxtSpacing.gutter)
+        .padding(.vertical, VoxtSpacing.sp2)
+    }
+
+    // MARK: - Latest Transcript Card
 
     private func latestTranscriptCard(_ latest: HistoryEntry) -> some View {
         VoxtCard(surface: .outlined, padding: VoxtSpacing.sp4) {
@@ -146,7 +261,7 @@ struct VoiceView: View {
                 Text(latest.title.isEmpty ? latest.result : latest.title)
                     .voxtText(.body)
                     .foregroundStyle(theme.colors.textPrimary.color)
-                    .lineLimit(3)
+                    .lineLimit(2)
                 HStack(spacing: VoxtSpacing.sp2) {
                     VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
                         Clipboard.copy(latest.result)
@@ -265,152 +380,6 @@ struct VoiceView: View {
                         .lineLimit(1)
                 }
             }
-        }
-    }
-
-    // MARK: - Unified Bottom Thumb Zone (Mode Switcher + Liquid Glass Voice Control)
-
-    @ViewBuilder
-    private var floatingVoiceStage: some View {
-        Group {
-            if editing && !session.isBusy {
-                // Keep `voice.record` reachable right above the software keyboard.
-                VoxtGlassContainer(spacing: 12) {
-                    HStack(spacing: VoxtSpacing.sp3) {
-                        Button(L("Done")) {
-                            editing = false
-                        }
-                        .buttonStyle(.voxt(.glass, size: .compact))
-
-                        Spacer(minLength: VoxtSpacing.sp2)
-
-                        VoxtMicOrb(
-                            state: .idle,
-                            style: .compact,
-                            accessibilityLabel: L("Start recording")
-                        ) {
-                            editing = false
-                            Task { await session.start() }
-                        }
-                        .accessibilityIdentifier("voice.record")
-                    }
-                }
-                .padding(.horizontal, VoxtSpacing.gutter)
-                .padding(.vertical, VoxtSpacing.sp2)
-            } else {
-                VStack(spacing: VoxtSpacing.sp3) {
-                    activeStatusPill
-
-                    if !session.isBusy {
-                        Picker(L("Feature"), selection: $session.feature) {
-                            ForEach(Feature.allCases) { Text($0.label).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("voice.feature")
-                        .frame(maxWidth: 276)
-                        .onChange(of: session.feature) { _, feature in
-                            model.settings.lastFeature = feature
-                            session.clearConversation()
-                        }
-                    }
-
-                    VoxtGlassContainer(spacing: 14) {
-                        switch session.state {
-                        case .recording:
-                            HStack(spacing: VoxtSpacing.sp3) {
-                                VoxtIconButton(
-                                    symbol: "xmark",
-                                    style: .glass,
-                                    diameter: 48,
-                                    accessibilityLabel: L("Cancel")
-                                ) {
-                                    VoxtHaptics.lightImpact()
-                                    session.cancel()
-                                }
-                                .voxtGlassID("voice.stage.cancel", in: stageNamespace)
-
-                                VoxtVoiceCaptureCapsule(
-                                    mode: .recording(levels: session.levels, level: session.level),
-                                    width: 196,
-                                    height: 60,
-                                    accessibilityLabel: L("Stop recording")
-                                ) {
-                                    VoxtHaptics.mediumImpact()
-                                    session.stop()
-                                }
-                                .accessibilityIdentifier("voice.record")
-
-                                Color.clear.frame(width: 48, height: 48)
-                            }
-
-                        case .starting, .recognizing, .composing:
-                            HStack(spacing: VoxtSpacing.sp3) {
-                                VoxtIconButton(
-                                    symbol: "xmark",
-                                    style: .glass,
-                                    diameter: 48,
-                                    accessibilityLabel: L("Cancel")
-                                ) {
-                                    VoxtHaptics.lightImpact()
-                                    session.cancel()
-                                }
-                                .voxtGlassID("voice.stage.cancel", in: stageNamespace)
-
-                                VoxtVoiceCaptureCapsule(
-                                    mode: .processing(label: processingShortLabel),
-                                    width: 196,
-                                    height: 60,
-                                    accessibilityLabel: L("Cancel")
-                                ) {
-                                    session.cancel()
-                                }
-                                .accessibilityIdentifier("voice.record")
-
-                                Color.clear.frame(width: 48, height: 48)
-                            }
-
-                        case .idle, .done, .failed:
-                            Button {
-                                editing = false
-                                VoxtHaptics.mediumImpact()
-                                Task { await session.start() }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "mic.fill")
-                                        .font(.system(size: 17, weight: .semibold))
-                                    Text(idleMicLabel)
-                                        .font(.system(size: 15, weight: .semibold))
-                                }
-                                .foregroundStyle(theme.colors.onInk.color)
-                                .padding(.horizontal, 28)
-                                .frame(height: 56)
-                                .voxtGlass(.regular, tint: theme.colors.ink.color, interactive: true, in: Capsule())
-                                .shadow(
-                                    color: .black.opacity(theme.isDark ? 0.34 : 0.14),
-                                    radius: 12,
-                                    y: 5
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(L("Start recording"))
-                            .accessibilityIdentifier("voice.record")
-                        }
-                    }
-                    .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: session.state)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, VoxtSpacing.gutter)
-                .padding(.top, VoxtSpacing.sp2)
-                .padding(.bottom, VoxtSpacing.sp4)
-            }
-        }
-    }
-
-    private var idleMicLabel: String {
-        switch session.feature {
-        case .transcribe: return L("Tap to speak")
-        case .translate: return L("Speak to translate")
-        case .rewrite: return L("Speak instruction")
         }
     }
 

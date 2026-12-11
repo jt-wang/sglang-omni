@@ -94,7 +94,6 @@
 "The language model returned an empty answer." = "The language model returned an empty answer.";
 "Type or paste the text first." = "Type or paste the text first.";
 "Cancel" = "Cancel";
-"Speak, and Voxt writes it down, cleaned up by your language model." = "Speak, and Voxt writes it down, cleaned up by your language model.";
 "Speak, or type below, and Voxt translates it into %@." = "Speak, or type below, and Voxt translates it into %@.";
 "Paste a text and say what to do with it, or just say what to write." = "Paste a text and say what to do with it, or just say what to write.";
 "Say what to change in the answer." = "Say what to change in the answer.";
@@ -120,10 +119,6 @@
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.";
 "Ready when Voxt opens" = "Ready when Voxt opens";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt.";
-"Speak naturally" = "Speak naturally";
-"Set up Voxt keyboard" = "Set up Voxt keyboard";
-"Speak to translate" = "Speak to translate";
-"Speak instruction" = "Speak instruction";
 "Guide" = "Guide";
 "Tap to speak" = "Tap to speak";
 "Latest" = "Latest";
