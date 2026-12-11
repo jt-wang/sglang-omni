@@ -200,6 +200,37 @@ public final class AppModel: ObservableObject {
     var preset: Preset? { presets.first { $0.id == settings.languageModel.preset } }
     var speechPreset: SpeechPreset? { speechPresets.first { $0.id == settings.speech.preset } }
 
+    /// Short display label for the currently selected language model service.
+    var llmDisplayName: String {
+        if let name = preset?.name, !name.isEmpty { return name }
+        let raw = settings.languageModel.preset
+        return raw.isEmpty ? "OpenAI" : raw.prefix(1).uppercased() + raw.dropFirst()
+    }
+
+    /// True when the active language model either needs no key or has one saved in Keychain.
+    var llmReady: Bool {
+        if preset?.keyOptional == true { return true }
+        let key = keys.key(KeyAccount.languageModel(settings.languageModel.preset)) ?? ""
+        return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Short display label for the currently selected speech recognition engine.
+    var speechDisplayName: String {
+        switch settings.speech.engine {
+        case .onDevice:
+            return L("On this iPhone")
+        case .remote:
+            if let name = speechPreset?.name, !name.isEmpty { return name }
+            let raw = settings.speech.preset
+            return raw.isEmpty ? L("Remote speech service") : raw.prefix(1).uppercased() + raw.dropFirst()
+        }
+    }
+
+    /// True while the background keyboard dictation host is holding the microphone.
+    var keyboardActive: Bool {
+        dictation?.active == true
+    }
+
     /// Locale for SwiftUI's environment, matching settings.general.language.
     var uiLocale: Locale { AppLocalization.locale(for: settings.general.language) }
 

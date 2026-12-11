@@ -1,5 +1,6 @@
 import SwiftUI
 import VoxtBridge
+import VoxtDesign
 import VoxtKit
 
 /// The app's three tabs: Voice, History and Settings.
@@ -19,17 +20,28 @@ public struct RootView: View {
                 KeyboardBanner(host: dictation, language: model.settings.general.language, onTurnOff: { model.turnOffKeyboard() })
             }
             TabView(selection: $tab) {
-                NavigationStack { VoiceView(model: model, session: model.session) }
-                    .tabItem { Label(L("Voice"), systemImage: "mic") }
-                    .tag(0)
+                NavigationStack {
+                    VoiceView(
+                        model: model,
+                        session: model.session,
+                        onOpenHistory: { tab = 1 },
+                        onOpenSettings: { tab = 2 }
+                    )
+                }
+                .tabItem { Label(L("Voice"), systemImage: "mic") }
+                .tag(0)
+
                 NavigationStack { HistoryView(model: model) }
                     .tabItem { Label(L("History"), systemImage: "clock") }
                     .tag(1)
+
                 NavigationStack { SettingsView(model: model) }
                     .tabItem { Label(L("Settings"), systemImage: "gearshape") }
                     .tag(2)
             }
+            .voxtTabBarMinimizeOnScrollDown()
         }
+        .voxtThemed()
         .environment(\.locale, model.uiLocale)
         .onOpenURL { url in
             if DictationChannel.isHistory(url) {

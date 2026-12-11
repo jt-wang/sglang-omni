@@ -3,27 +3,53 @@ import UIKit
 import VoxtBridge
 import VoxtKeyboard
 
+/// Custom `UIInputView` enabling native iOS keyboard click sounds (`UIDevice.current.playInputClick()`).
+private final class KeyboardInputView: UIInputView, UIInputViewAudioFeedback {
+    var enableInputClicksWhenVisible: Bool { true }
+}
+
 /// The Voxt keyboard extension: VoxtKeyboard's view over the other app's
-/// text field. It records nothing itself (a keyboard cannot): the Voxt
-/// app does, with its session turned on from here (VoxtKit's DictationHost).
+/// text field. Supports native long-press globe switching (`handleInputModeList`),
+/// contextual return-key labels, system key clicks, and clean lifecycle teardown.
 final class KeyboardViewController: UIInputViewController {
     private var model: KeyboardModel?
     private var hostingController: UIHostingController<KeyboardView>?
     private var lastFullAccess = false
 
+    override func loadView() {
+        inputView = KeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        installKeyboard()
+        lastFullAccess = hasFullAccess
+        let input = ProxyInput(controller: self)
+        let channel = hasFullAccess ? DictationChannel.shared() : nil
+        let model = KeyboardModel(channel: channel, input: input, openApp: { [weak self] in self?.openApp($0) })
+        self.model = model
+
+        let host = UIHostingController(rootView: makeRootView(model: model))
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        view.addSubview(host.view)
+
+        let height = view.heightAnchor.constraint(equalToConstant: 274)
+        height.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            height,
+        ])
+        host.didMove(toParent: self)
+        hostingController = host
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if hasFullAccess != lastFullAccess {
-            reinstallKeyboard()
-        } else if let model, let host = hostingController {
-            host.rootView = makeRootView(model: model)
-        }
-        model?.appear()
+        refreshHostView()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -34,6 +60,7 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         model?.fieldChanged()
+        refreshHostView()
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
@@ -41,60 +68,60 @@ final class KeyboardViewController: UIInputViewController {
         model?.fieldChanged()
     }
 
-    private func installKeyboard() {
-        lastFullAccess = hasFullAccess
-        let input = ProxyInput(controller: self)
-        // Without full access the keyboard has no shared container.
-        let channel = hasFullAccess ? DictationChannel.shared() : nil
-        let model = KeyboardModel(channel: channel, input: input, openApp: { [weak self] in self?.openApp($0) })
-        let host = UIHostingController(rootView: makeRootView(model: model))
-        host.view.backgroundColor = .clear
-        host.view.translatesAutoresizingMaskIntoConstraints = false
-        addChild(host)
-        view.addSubview(host.view)
-        let height = view.heightAnchor.constraint(equalToConstant: 270)
-        height.priority = UILayoutPriority(999)
-        NSLayoutConstraint.activate([
-            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            host.view.topAnchor.constraint(equalTo: view.topAnchor),
-            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            height,
-        ])
-        host.didMove(toParent: self)
-        self.model = model
-        self.hostingController = host
-    }
-
-    private func reinstallKeyboard() {
-        model?.disappear()
-        if let host = hostingController {
-            host.willMove(toParent: nil)
-            host.view.removeFromSuperview()
-            host.removeFromParent()
+    private func refreshHostView() {
+        if hasFullAccess != lastFullAccess, let oldModel = model {
+            lastFullAccess = hasFullAccess
+            oldModel.disappear()
+            let input = ProxyInput(controller: self)
+            let channel = hasFullAccess ? DictationChannel.shared() : nil
+            model = KeyboardModel(channel: channel, input: input, openApp: { [weak self] in self?.openApp($0) })
         }
-        hostingController = nil
-        model = nil
-        installKeyboard()
+        guard let model else { return }
+        hostingController?.rootView = makeRootView(model: model)
     }
 
     private func makeRootView(model: KeyboardModel) -> KeyboardView {
-        KeyboardView(
+        let returnKey = resolvedReturnKey()
+        return KeyboardView(
             model: model,
             showsNextKeyboard: needsInputModeSwitchKey,
-            nextKeyboard: { [weak self] in self?.advanceToNextInputMode() }
+            nextKeyboard: { [weak self] in self?.advanceToNextInputMode() },
+            returnKeyTitle: returnKey.title,
+            returnKeyProminent: returnKey.prominent,
+            makeNextKeyboardButton: { [weak self] in
+                let button = UIButton(type: .system)
+                if let self {
+                    button.addTarget(self, action: #selector(UIInputViewController.handleInputModeList(from:with:)), for: .allTouchEvents)
+                }
+                return button
+            }
         )
     }
 
-    /// Opens the Voxt app. An extension has no UIApplication.shared, so the
-    /// application is found on the responder chain.
+    private func resolvedReturnKey() -> (title: String?, prominent: Bool) {
+        let chinese = AppLocalization.isChinese(model?.language ?? "")
+        switch textDocumentProxy.returnKeyType {
+        case .send:
+            return (chinese ? "发送" : "Send", true)
+        case .search:
+            return (chinese ? "搜索" : "Search", true)
+        case .go:
+            return (chinese ? "前往" : "Go", true)
+        case .done:
+            return (chinese ? "完成" : "Done", true)
+        case .next:
+            return (chinese ? "下一项" : "Next", false)
+        default:
+            return (nil, false)
+        }
+    }
+
+    /// Opens the Voxt app from the keyboard extension.
     private func openApp(_ url: URL) {
-        let selector = NSSelectorFromString("openURL:options:completionHandler:")
         var responder: UIResponder? = self
         while let current = responder {
-            if current is UIApplication, current.responds(to: selector), let imp = current.method(for: selector) {
-                typealias Open = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, (@convention(block) (Bool) -> Void)?) -> Void
-                unsafeBitCast(imp, to: Open.self)(current, selector, url as NSURL, NSDictionary(), nil)
+            if let application = current as? UIApplication {
+                application.open(url, options: [:], completionHandler: nil)
                 return
             }
             responder = current.next
@@ -103,8 +130,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 }
 
-/// The other app's text field, dynamically reading the controller's current
-/// `textDocumentProxy` so proxy swaps across field changes never target a stale proxy.
+/// Dynamic proxy adapter that always reads the controller's live `textDocumentProxy`.
 @MainActor
 private final class ProxyInput: TextInput {
     private weak var controller: UIInputViewController?
@@ -113,16 +139,18 @@ private final class ProxyInput: TextInput {
         self.controller = controller
     }
 
-    var documentIdentifier: UUID? { controller?.textDocumentProxy.documentIdentifier }
-    var documentContextBeforeInput: String? { controller?.textDocumentProxy.documentContextBeforeInput }
-    var documentContextAfterInput: String? { controller?.textDocumentProxy.documentContextAfterInput }
-    var selectedText: String? { controller?.textDocumentProxy.selectedText }
+    private var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
+
+    var documentIdentifier: UUID? { proxy?.documentIdentifier }
+    var documentContextBeforeInput: String? { proxy?.documentContextBeforeInput }
+    var documentContextAfterInput: String? { proxy?.documentContextAfterInput }
+    var selectedText: String? { proxy?.selectedText }
 
     func insertText(_ text: String) {
-        controller?.textDocumentProxy.insertText(text)
+        proxy?.insertText(text)
     }
 
     func deleteBackward() {
-        controller?.textDocumentProxy.deleteBackward()
+        proxy?.deleteBackward()
     }
 }

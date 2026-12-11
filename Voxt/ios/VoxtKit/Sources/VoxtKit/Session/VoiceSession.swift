@@ -88,6 +88,8 @@ public final class VoiceSession: ObservableObject {
     /// The take kept for the last failure or cancel, if it was written.
     @Published public private(set) var kept: UUID?
     @Published public private(set) var level: Float = 0
+    @Published public private(set) var levels: [Float] = []
+    @Published public private(set) var startedAt: Date?
     @Published public private(set) var speech = ""
     @Published public private(set) var result = ""
     @Published public private(set) var title = ""
@@ -167,6 +169,10 @@ public final class VoiceSession: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.state == .starting || self.state == .recording else { return }
                     self.level = value
+                    if self.levels.count >= 24 {
+                        self.levels.removeFirst(self.levels.count - 23)
+                    }
+                    self.levels.append(value)
                 }
             }, onInterrupted: { [weak self] in
                 Task { @MainActor in
@@ -184,7 +190,10 @@ public final class VoiceSession: ObservableObject {
                 }
                 return
             }
-            started = Date()
+            let now = Date()
+            started = now
+            startedAt = now
+            levels = []
             if let takes = env.takes {
                 take = try? takes.begin(feature: feature, source: takeSource, turns: turns).id
                 newTake = take != nil
@@ -235,6 +244,8 @@ public final class VoiceSession: ObservableObject {
         flushing?.cancel()
         if take != nil, written < recording.samples.count { append(recording.samples[written...]) }
         level = 0
+        levels = []
+        startedAt = nil
         guard recording.duration >= env.minimumSeconds else {
             if let take { discard(take) }
             take = nil
@@ -307,6 +318,8 @@ public final class VoiceSession: ObservableObject {
         work?.cancel()
         work = nil
         level = 0
+        levels = []
+        startedAt = nil
         keepTake(.cancelled)
         state = .idle
     }
