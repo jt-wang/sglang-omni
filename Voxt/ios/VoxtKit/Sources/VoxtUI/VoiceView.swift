@@ -21,58 +21,58 @@ struct VoiceView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: VoxtSpacing.sp4) {
-                Picker(L("Feature"), selection: $session.feature) {
-                    ForEach(Feature.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("voice.feature")
-                .disabled(session.isBusy)
-                .onChange(of: session.feature) { _, feature in
-                    model.settings.lastFeature = feature
-                    session.clearConversation()
-                }
-
-                contextStrip
-
-                if session.feature != .transcribe {
-                    sourceEditor
-                }
-
-                if session.feature == .rewrite && !session.turns.isEmpty {
-                    turnsStrip
-                }
-
-                ResultCard(
-                    session: session,
-                    onHandoff: { targetFeature in
-                        let output = session.result
-                        session.feature = targetFeature
-                        model.settings.lastFeature = targetFeature
-                        session.clearConversation()
-                        session.source = output
+        ZStack(alignment: .bottom) {
+            ScrollView {
+                VStack(spacing: VoxtSpacing.sp4) {
+                    Picker(L("Feature"), selection: $session.feature) {
+                        ForEach(Feature.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
                     }
-                )
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("voice.feature")
+                    .disabled(session.isBusy)
+                    .onChange(of: session.feature) { _, feature in
+                        model.settings.lastFeature = feature
+                        session.clearConversation()
+                    }
 
-                if case .failed(let problem) = session.state {
-                    VoxtNotice(tone: .error, message: problem.message, messageIdentifier: "voice.status")
-                }
+                    contextStrip
 
-                if shouldShowIdleOverview {
-                    idleOverview
+                    if session.feature != .transcribe {
+                        sourceEditor
+                    }
+
+                    if session.feature == .rewrite && !session.turns.isEmpty {
+                        turnsStrip
+                    }
+
+                    ResultCard(
+                        session: session,
+                        onHandoff: { targetFeature in
+                            let output = session.result
+                            session.feature = targetFeature
+                            model.settings.lastFeature = targetFeature
+                            session.clearConversation()
+                            session.source = output
+                        }
+                    )
+
+                    if case .failed(let problem) = session.state {
+                        VoxtNotice(tone: .error, message: problem.message, messageIdentifier: "voice.status")
+                    }
+
+                    if shouldShowIdleOverview {
+                        idleOverview
+                    }
                 }
+                .padding(.horizontal, VoxtSpacing.gutter)
+                .padding(.top, VoxtSpacing.sp3)
+                .padding(.bottom, 148)
             }
-            .padding(.horizontal, VoxtSpacing.gutter)
-            .padding(.top, VoxtSpacing.sp3)
-            .padding(.bottom, VoxtSpacing.sp6)
-        }
-        .background(theme.colors.canvas.color.ignoresSafeArea())
-        .voxtScrollEdgeSoft(.bottom)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+            .scrollDismissesKeyboard(.interactively)
+
             floatingVoiceStage
         }
-        .scrollDismissesKeyboard(.interactively)
+        .background(theme.colors.canvas.color.ignoresSafeArea())
         .navigationTitle("Voxt")
         .inlineTitle()
         .toolbar {
@@ -304,7 +304,6 @@ struct VoiceView: View {
                             Task { await session.start() }
                         }
                         .accessibilityIdentifier("voice.record")
-                        .voxtGlassID("voice.stage.orb", in: stageNamespace)
                     }
                 }
                 .padding(.horizontal, VoxtSpacing.gutter)
@@ -338,7 +337,6 @@ struct VoiceView: View {
                                     session.stop()
                                 }
                                 .accessibilityIdentifier("voice.record")
-                                .voxtGlassID("voice.stage.orb", in: stageNamespace)
 
                                 Color.clear.frame(width: 48, height: 48)
                             }
@@ -365,7 +363,6 @@ struct VoiceView: View {
                                     session.cancel()
                                 }
                                 .accessibilityIdentifier("voice.record")
-                                .voxtGlassID("voice.stage.orb", in: stageNamespace)
 
                                 Color.clear.frame(width: 48, height: 48)
                             }
@@ -382,7 +379,6 @@ struct VoiceView: View {
                                 Task { await session.start() }
                             }
                             .accessibilityIdentifier("voice.record")
-                            .voxtGlassID("voice.stage.orb", in: stageNamespace)
                         }
                     }
                     .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: session.state)

@@ -201,14 +201,18 @@ public struct VoxtSummaryTile: View {
                 .fontWeight(.semibold)
                 .foregroundStyle(theme.colors.textPrimary.color)
                 .lineLimit(1)
-                .truncationMode(.tail)
+                .minimumScaleFactor(0.78)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, VoxtSpacing.sp3)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: VoxtRadius.control, style: .continuous)
-                .fill(theme.colors.card.color)
+            RoundedRectangle(cornerRadius: VoxtRadius.card, style: .continuous)
+                .fill(theme.colors.elevatedCard.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: VoxtRadius.card, style: .continuous)
+                .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
     }
 }

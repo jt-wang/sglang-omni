@@ -26,9 +26,9 @@ public enum VoxtMicOrbState: Equatable, Sendable {
 
 /// Selectable visual treatment for `VoxtMicOrb`.
 public enum VoxtMicOrbStyle: Equatable, Sendable, CaseIterable {
-    /// Pure monochrome ink disc with crisp subtle concentric ring.
+    /// Pure monochrome solid ink disc with subtle hairline rim.
     case monochrome
-    /// Monochrome ink core framed inside a floating iOS 26/27 Liquid Glass lens ring.
+    /// Native iOS 26/27 interactive Liquid Glass monochrome orb (obsidian ink / pearl white).
     case glassRing
     /// Compact 48pt monochrome orb for tight inline bars (e.g. above software keyboard).
     case compact
@@ -67,21 +67,38 @@ public struct VoxtMicOrb: View {
 
         Button(action: action) {
             ZStack {
-                if style == .glassRing {
+                if state.isRecording {
                     Circle()
-                        .fill(Color.clear)
-                        .frame(width: diameter + 18, height: diameter + 18)
-                        .voxtGlass(.regular, interactive: true, in: Circle())
+                        .fill(theme.colors.orbHalo.color)
+                        .frame(width: haloDiameter, height: haloDiameter)
+                        .opacity(0.45 + 0.55 * level)
+                        .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: level)
                 }
 
-                // Audio-reactive monochrome halo (only expands while recording).
-                Circle()
-                    .fill(theme.colors.orbHalo.color)
-                    .frame(width: haloDiameter, height: haloDiameter)
-                    .opacity(state.isRecording ? (0.45 + 0.55 * level) : (style == .glassRing ? 0 : 0.7))
-                    .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: level)
+                orbBody
+            }
+            .frame(width: diameter + (style == .compact ? 12 : 24), height: diameter + (style == .compact ? 12 : 24))
+            .contentShape(Circle())
+        }
+        .buttonStyle(VoxtTactilePressStyle())
+        .accessibilityLabel(accessibilityLabel)
+    }
 
-                // Crisp monochrome core disc.
+    @ViewBuilder
+    private var orbBody: some View {
+        switch style {
+        case .glassRing:
+            glyph
+                .frame(width: diameter, height: diameter)
+                .voxtGlass(.regular, tint: theme.colors.ink.color, interactive: true, in: Circle())
+                .shadow(
+                    color: Color.black.opacity(theme.isDark ? 0.42 : 0.16),
+                    radius: 12,
+                    y: 5
+                )
+
+        case .monochrome, .compact:
+            ZStack {
                 Circle()
                     .fill(
                         LinearGradient(
@@ -99,14 +116,9 @@ public struct VoxtMicOrb: View {
                         radius: style == .compact ? 6 : 12,
                         y: style == .compact ? 2 : 5
                     )
-
                 glyph
             }
-            .frame(width: diameter + (style == .compact ? 12 : 28), height: diameter + (style == .compact ? 12 : 28))
-            .contentShape(Circle())
         }
-        .buttonStyle(VoxtTactilePressStyle())
-        .accessibilityLabel(accessibilityLabel)
     }
 
     @ViewBuilder

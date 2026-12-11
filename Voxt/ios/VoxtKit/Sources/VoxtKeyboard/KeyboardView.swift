@@ -219,7 +219,6 @@ public struct KeyboardView: View {
                     }
 
                     heroOrb
-                        .voxtGlassID("kb.hero", in: stageNamespace)
 
                     if model.saved != nil {
                         // Offer 1-tap retry for both failed AND cancelled saved takes (symmetric stage).
@@ -244,36 +243,22 @@ public struct KeyboardView: View {
         let activeChoosing = model.stage == .choosing
         return ZStack {
             Circle()
-                .fill(Color.clear)
-                .frame(width: 102, height: 102)
-                .voxtGlass(.regular, interactive: true, in: Circle())
-
-            Circle()
                 .fill(theme.colors.orbHalo.color)
                 .frame(width: 88, height: 88)
                 .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : 1)
                 .opacity(activeChoosing ? 1 : 0)
                 .animation(VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion), value: level)
 
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [theme.colors.orbTop.color, theme.colors.orbBottom.color],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .overlay(Circle().strokeBorder(theme.colors.orbRim.color, lineWidth: VoxtBorder.standard))
+            Image(systemName: "mic.fill")
+                .font(.system(size: 27, weight: .semibold))
+                .foregroundStyle(theme.colors.onInk.color)
+                .frame(width: 84, height: 84)
+                .voxtGlass(.regular, tint: theme.colors.ink.color, interactive: true, in: Circle())
                 .shadow(
                     color: .black.opacity(touching ? (theme.isDark ? 0.26 : 0.14) : (theme.isDark ? 0.44 : 0.20)),
                     radius: touching ? 6 : 12,
                     y: touching ? 2 : 5
                 )
-                .frame(width: 84, height: 84)
-
-            Image(systemName: "mic.fill")
-                .font(.system(size: 27, weight: .semibold))
-                .foregroundStyle(theme.colors.onInk.color)
         }
         .scaleEffect(touching && !reduceMotion ? 0.93 : 1.0)
         .animation(VoxtMotion.resolved(.spring(response: 0.22, dampingFraction: 0.72), reduceMotion: reduceMotion), value: touching)
@@ -391,7 +376,6 @@ public struct KeyboardView: View {
                         VoxtHaptics.mediumImpact()
                         model.finish()
                     }
-                    .voxtGlassID("kb.hero", in: stageNamespace)
 
                     VoxtIconButton(
                         symbol: "checkmark",
@@ -438,7 +422,6 @@ public struct KeyboardView: View {
                         VoxtHaptics.lightImpact()
                         model.cancel()
                     }
-                    .voxtGlassID("kb.hero", in: stageNamespace)
 
                     Color.clear
                         .frame(width: 48, height: 48)
