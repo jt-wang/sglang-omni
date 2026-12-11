@@ -20,6 +20,7 @@ public final class AppModel: ObservableObject {
                 try? channel?.setLanguage(settings.general.language)
                 languages.sort { $0.displayName(chinese: showsChinese) < $1.displayName(chinese: showsChinese) }
             }
+            if settings.diagnostics != oldValue.diagnostics { DiagnosticsLog.shared.setConfig(settings.diagnostics) }
             scheduleSave()
         }
     }
@@ -59,6 +60,7 @@ public final class AppModel: ObservableObject {
         takes.recover()
         let loaded = settingsStore.load()
         UILanguage.current = loaded.general.language
+        DiagnosticsLog.shared.setConfig(loaded.diagnostics)
         try? channel?.setLanguage(loaded.general.language)
         settings = loaded
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("recordings")
@@ -181,6 +183,18 @@ public final class AppModel: ObservableObject {
     func clearHistory() {
         history = (try? historyStore.clear()) ?? historyStore.entries()
         dictation?.clearResult()
+    }
+
+    func diagnosticReport() -> String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info?["CFBundleVersion"] as? String ?? "0"
+        return DiagnosticsLog.shared.exportReport(
+            appVersion: "\(short) (\(build))",
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            speechEngine: settings.speech.engine.rawValue,
+            llmPreset: settings.languageModel.preset
+        )
     }
 
     var preset: Preset? { presets.first { $0.id == settings.languageModel.preset } }

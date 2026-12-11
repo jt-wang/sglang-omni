@@ -50,6 +50,7 @@ public struct SessionEnvironment: Sendable {
     public var takes: TakeStore?
     /// How often a recording is appended to its take: at most this much is lost when the app is killed.
     public var flushInterval: Duration = .seconds(2)
+    public var diagnostics: DiagnosticsLog = .shared
 
     public init(core: CoreService, recorder: AudioRecorder, keys: KeyStore, history: HistoryStore,
                 speech: @escaping @Sendable (AppSettings, KeyStore) -> SpeechEngine,
@@ -186,6 +187,7 @@ public final class VoiceSession: ObservableObject {
                 takeWritten = take != nil
             }
             state = .recording
+            env.diagnostics.record(.session, "session.start", fields: ["feature": feature.rawValue])
             if takeWritten {
                 let interval = env.flushInterval
                 flushing = Task { [weak self] in
@@ -238,6 +240,7 @@ public final class VoiceSession: ObservableObject {
         if let take, takeWritten {
             try? env.takes?.mark(take, .recording, feature: feature, source: takeSource, turns: turns)
         }
+        env.diagnostics.record(.session, "session.stop", durationMs: Int(recording.duration * 1000), fields: ["feature": feature.rawValue, "samples": "\(recording.samples.count)"])
         recognize(recording)
     }
 
@@ -284,6 +287,7 @@ public final class VoiceSession: ObservableObject {
         work?.cancel()
         work = nil
         level = 0
+        env.diagnostics.record(.session, "session.cancel", fields: ["feature": feature.rawValue])
         keepTake(.cancelled)
         state = .idle
     }
@@ -408,6 +412,7 @@ public final class VoiceSession: ObservableObject {
             return
         }
         guard !Task.isCancelled else { return }
+        env.diagnostics.record(.asr, "asr.done", fields: ["engine": settings.speech.engine.rawValue, "speech": text])
         speech = text
         state = .composing
         await compose(speech: text, settings: settings)
@@ -418,6 +423,7 @@ public final class VoiceSession: ObservableObject {
         do {
             let answer = try await env.core.process(request)
             guard !Task.isCancelled else { return }
+            env.diagnostics.record(.llm, "llm.done", durationMs: Int(answer.latencyMillis), fields: ["preset": settings.languageModel.preset, "degraded": answer.degraded == true ? "true" : "false", "speech": text, "result": answer.text, "prompt": request.feature.prompt ?? ""])
             result = answer.text
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
@@ -440,6 +446,7 @@ public final class VoiceSession: ObservableObject {
     /// Ends in problem, unless the session was cancelled meanwhile.
     private func finish(problem: SessionProblem) {
         guard !Task.isCancelled else { return }
+        env.diagnostics.record(.session, "session.failed", fields: ["problem": String(describing: problem)])
         keepTake(.failed, problem: problem)
         state = .failed(problem)
     }

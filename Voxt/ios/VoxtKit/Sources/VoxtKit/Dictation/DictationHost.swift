@@ -88,6 +88,7 @@ public final class DictationHost: ObservableObject {
             return
         }
         active = true
+        DiagnosticsLog.shared.record(.keyboard, "keyboard.host.active")
         observation = channel.observe(.command) { [weak self] in
             Task { @MainActor in self?.handleCommand() }
         }
@@ -149,6 +150,7 @@ public final class DictationHost: ObservableObject {
         }
         lastCommand = command.id
         state.command = command.id
+        DiagnosticsLog.shared.record(.keyboard, "keyboard.command", fields: ["id": "\(command.id)", "action": command.action.rawValue, "feature": command.feature?.rawValue ?? "none"])
         guard active else {
             publish()
             return

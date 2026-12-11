@@ -48,6 +48,14 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            Section {
+                NavigationLink {
+                    DiagnosticsSettings(model: model)
+                } label: {
+                    LabeledContent(L("Debug diagnostics"), value: model.settings.diagnostics.enabled ? L("On") : L("Off"))
+                }
+                .accessibilityIdentifier("settings.diagnostics")
+            }
         }
         .navigationTitle(L("Settings"))
     }
@@ -388,5 +396,91 @@ struct OtherLanguages: View {
         }
         .searchable(text: $search)
         .navigationTitle(L("Other languages I speak"))
+    }
+}
+
+struct DiagnosticsSettings: View {
+    @ObservedObject var model: AppModel
+    @State private var copied = false
+    @State private var pendingOptIn: OptInKind?
+    @State private var eventCount = DiagnosticsLog.shared.count
+
+    private enum OptInKind: Identifiable {
+        case text, prompts, audio
+        var id: Self { self }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(L("Enable debug logging"), isOn: $model.settings.diagnostics.enabled)
+                    .accessibilityIdentifier("diagnostics.enabled")
+            } footer: {
+                Text(L("Default debug logging records only timings, character counts, and error codes—never your text, prompts, or audio."))
+            }
+            if model.settings.diagnostics.enabled {
+                Section(L("Sensitive capture (opt-in)")) {
+                    Toggle(L("Include text content"), isOn: Binding(
+                        get: { model.settings.diagnostics.includeTextContent },
+                        set: { if $0 { pendingOptIn = .text } else { model.settings.diagnostics.includeTextContent = false } }
+                    ))
+                    Toggle(L("Include prompt rules"), isOn: Binding(
+                        get: { model.settings.diagnostics.includePrompts },
+                        set: { if $0 { pendingOptIn = .prompts } else { model.settings.diagnostics.includePrompts = false } }
+                    ))
+                    Toggle(L("Include audio diagnostics"), isOn: Binding(
+                        get: { model.settings.diagnostics.includeAudioDiagnostics },
+                        set: { if $0 { pendingOptIn = .audio } else { model.settings.diagnostics.includeAudioDiagnostics = false } }
+                    ))
+                }
+                Section {
+                    LabeledContent(L("Recorded events"), value: "\(eventCount)")
+                    Button(copied ? L("Copied") : L("Copy diagnostic log")) {
+                        Clipboard.copy(model.diagnosticReport())
+                        copied = true
+                        Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+                    }
+                    .accessibilityIdentifier("diagnostics.copy")
+                    Button(L("Clear logs"), role: .destructive) {
+                        DiagnosticsLog.shared.clear()
+                        eventCount = 0
+                    }
+                    .accessibilityIdentifier("diagnostics.clear")
+                }
+            }
+        }
+        .navigationTitle(L("Debug diagnostics"))
+        .onAppear { eventCount = DiagnosticsLog.shared.count }
+        .onChange(of: model.settings.diagnostics.enabled) { _, _ in eventCount = DiagnosticsLog.shared.count }
+        .alert(item: $pendingOptIn) { kind in
+            Alert(
+                title: Text(alertTitle(for: kind)),
+                message: Text(alertMessage(for: kind)),
+                primaryButton: .default(Text(L("Enable"))) {
+                    switch kind {
+                    case .text: model.settings.diagnostics.includeTextContent = true
+                    case .prompts: model.settings.diagnostics.includePrompts = true
+                    case .audio: model.settings.diagnostics.includeAudioDiagnostics = true
+                    }
+                },
+                secondaryButton: .cancel(Text(L("Cancel")))
+            )
+        }
+    }
+
+    private func alertTitle(for kind: OptInKind) -> String {
+        switch kind {
+        case .text: return L("Include text content in logs?")
+        case .prompts: return L("Include prompt rules in logs?")
+        case .audio: return L("Include audio diagnostics?")
+        }
+    }
+
+    private func alertMessage(for kind: OptInKind) -> String {
+        switch kind {
+        case .text: return L("Copied diagnostic logs will contain your recognized and cleaned text. Only turn this on when sharing a reproduction you are comfortable disclosing.")
+        case .prompts: return L("Copied diagnostic logs will contain your custom prompt rules. Only turn this on when debugging formatting behavior.")
+        case .audio: return L("Allows attaching recent recordings when troubleshooting speech recognition issues. Turn off when finished.")
+        }
     }
 }
