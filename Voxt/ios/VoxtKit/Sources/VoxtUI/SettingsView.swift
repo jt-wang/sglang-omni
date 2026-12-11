@@ -51,6 +51,7 @@ struct SettingsView: View {
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Settings"))
     }
 }
@@ -112,6 +113,7 @@ struct LanguageModelSettings: View {
                 }
             }
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Language models"))
         .onChange(of: model.settings.languageModel.preset) { _, _ in
             testTask?.cancel()
@@ -278,6 +280,7 @@ struct SpeechSettings: View {
                 }
             }
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Speech models"))
         .onChange(of: model.settings.speech.preset) { _, _ in
             resetTest()
@@ -344,6 +347,7 @@ struct FeatureSettingsView: View {
             }
             PromptSection(prompt: $feature.prompt)
         }
+        .voxtGroupedSurface()
         .navigationTitle(title)
     }
 }
@@ -359,6 +363,7 @@ struct TranslateSettings: View {
             }
             PromptSection(prompt: $model.settings.translate.prompt)
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Translate"))
     }
 }
@@ -427,6 +432,7 @@ struct OtherLanguages: View {
                 }
             }
         }
+        .voxtGroupedSurface()
         .searchable(text: $search)
         .navigationTitle(L("Other languages I speak"))
     }

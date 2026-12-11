@@ -46,9 +46,25 @@ private struct VoxtThemeModifier: ViewModifier {
     }
 }
 
+private struct VoxtGroupedSurfaceModifier: ViewModifier {
+    @Environment(\.voxtTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
+    }
+}
+
 public extension View {
     /// Injects the live `VoxtTheme` into the environment and enforces monochrome ink tinting.
     func voxtThemed() -> some View {
         modifier(VoxtThemeModifier())
+    }
+
+    /// Replaces the default iOS grouped Form/List chrome with VoxtDesign's paper/ink canvas
+    /// so dark mode stays on `#151515` instead of dropping to pure black `#000000`.
+    func voxtGroupedSurface() -> some View {
+        modifier(VoxtGroupedSurfaceModifier())
     }
 }

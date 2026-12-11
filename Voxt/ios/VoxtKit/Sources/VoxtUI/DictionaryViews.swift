@@ -57,6 +57,7 @@ struct DictionarySettings: View {
                 .onDelete { model.settings.dictionary.terms.remove(atOffsets: $0) }
             }
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Dictionary"))
     }
 }
@@ -100,6 +101,7 @@ struct SnippetSettings: View {
                 .onDelete { model.settings.snippets.remove(atOffsets: $0) }
             }
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Snippets"))
     }
 }

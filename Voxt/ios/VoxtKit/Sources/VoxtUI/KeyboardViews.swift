@@ -74,6 +74,7 @@ struct KeyboardSettings: View {
             }
             #endif
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Voxt keyboard"))
         .inlineTitle()
     }

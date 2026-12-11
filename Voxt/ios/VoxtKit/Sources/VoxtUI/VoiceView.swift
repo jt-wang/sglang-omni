@@ -29,28 +29,18 @@ struct VoiceView: View {
                 if session.feature != .transcribe {
                     sourceEditor
                 }
-                VoxtMicOrb(
-                    state: micOrbState,
-                    accessibilityLabel: session.state == .recording ? L("Stop recording") : L("Start recording")
-                ) {
-                    editing = false
-                    Task {
-                        if session.state == .recording {
-                            session.stop()
-                        } else if !session.isBusy {
-                            await session.start()
-                        }
-                    }
-                }
-                .padding(.vertical, VoxtSpacing.sp2)
-                .accessibilityIdentifier("voice.record")
-                status
                 ResultCard(session: session)
             }
             .padding(.horizontal, VoxtSpacing.gutter)
-            .padding(.vertical, VoxtSpacing.sp4)
+            .padding(.top, VoxtSpacing.sp4)
+            .padding(.bottom, VoxtSpacing.sp6)
         }
         .background(theme.colors.canvas.color.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !editing {
+                micDock
+            }
+        }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Voxt")
         .inlineTitle()
@@ -59,6 +49,39 @@ struct VoiceView: View {
                 Button(L("Cancel"), role: .cancel) { session.cancel() }
             }
         }
+    }
+
+    private var micDock: some View {
+        VStack(spacing: VoxtSpacing.sp3) {
+            status
+            VoxtMicOrb(
+                state: micOrbState,
+                accessibilityLabel: session.state == .recording ? L("Stop recording") : L("Start recording")
+            ) {
+                editing = false
+                Task {
+                    if session.state == .recording {
+                        session.stop()
+                    } else if !session.isBusy {
+                        await session.start()
+                    }
+                }
+            }
+            .accessibilityIdentifier("voice.record")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, VoxtSpacing.gutter)
+        .padding(.top, VoxtSpacing.sp4)
+        .padding(.bottom, VoxtSpacing.sp5)
+        .background(
+            theme.colors.canvas.color
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(theme.colors.divider.color)
+                        .frame(height: VoxtBorder.hairline)
+                }
+                .ignoresSafeArea(edges: .bottom)
+        )
     }
 
     private var micOrbState: VoxtMicOrbState {

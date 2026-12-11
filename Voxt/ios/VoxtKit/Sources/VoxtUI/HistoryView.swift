@@ -81,6 +81,7 @@ struct HistoryView: View {
                         model.deleteHistory(Set(offsets.map { model.history[$0].id }))
                     }
                 }
+                .voxtGroupedSurface()
             }
         }
         .navigationTitle(L("History"))
@@ -178,6 +179,7 @@ struct HistoryDetail: View {
                 }
             }
         }
+        .voxtGroupedSurface()
         .navigationTitle(entry.feature.label)
         .inlineTitle()
     }
