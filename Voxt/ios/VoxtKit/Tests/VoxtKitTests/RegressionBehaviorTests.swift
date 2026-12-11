@@ -221,6 +221,32 @@ import Testing
         let zhInUS = AppleSpeechEngine.resolveLocale("zh", current: Locale(identifier: "zh_US"), supported: supported)
         #expect(zhInUS.identifier == "zh-CN")
     }
+
+    @Test func fileAudioRecorderRoundTripsEncodedWAVAndRejectsInvalidInput() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-file-rec-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let wavURL = dir.appendingPathComponent("sample.wav")
+        let source = (0..<1600).map { Float(sin(Double($0) * 0.1)) * 0.5 }
+        try WAV.encode(source, sampleRate: Recording.sampleRate).write(to: wavURL)
+
+        let recorder = FileAudioRecorder(url: wavURL)
+        final class Box: @unchecked Sendable { var level: Float = 0 }
+        let box = Box()
+        try await recorder.start(onLevel: { box.level = $0 }, onInterrupted: {})
+        #expect(box.level > 0)
+        #expect(recorder.samples(from: 800).count == 800)
+        let recording = recorder.stop()
+        #expect(recording.samples.count == 1600)
+
+        let badURL = dir.appendingPathComponent("bad.wav")
+        try Data("not-a-wav".utf8).write(to: badURL)
+        let badRecorder = FileAudioRecorder(url: badURL)
+        await #expect(throws: RecorderError.self) {
+            try await badRecorder.start(onLevel: { _ in }, onInterrupted: {})
+        }
+    }
 }
 
 // MARK: - Targeted test doubles
