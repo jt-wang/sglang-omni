@@ -18,7 +18,8 @@ public final class AppModel: ObservableObject {
             guard settings != oldValue else { return }
             if settings.general.language != oldValue.general.language {
                 try? channel?.setLanguage(settings.general.language)
-                languages.sort { $0.displayName(chinese: showsChinese) < $1.displayName(chinese: showsChinese) }
+                let chinese = showsChinese
+                languages.sort { $0.displayName(chinese: chinese) < $1.displayName(chinese: chinese) }
             }
             scheduleSave()
         }
@@ -26,6 +27,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var presets: [Preset] = []
     @Published public private(set) var speechPresets: [SpeechPreset] = []
     @Published public private(set) var languages: [Language] = []
+    private var languagesByCode: [String: Language] = [:]
     @Published public private(set) var history: [HistoryEntry] = []
     /// Takes whose text has not been delivered.
     @Published public private(set) var unsent: [Take] = []
@@ -159,7 +161,9 @@ public final class AppModel: ObservableObject {
             speechPresets = list
         }
         if let list = await languageList {
-            languages = list.sorted { $0.displayName(chinese: showsChinese) < $1.displayName(chinese: showsChinese) }
+            let chinese = showsChinese
+            languages = list.sorted { $0.displayName(chinese: chinese) < $1.displayName(chinese: chinese) }
+            languagesByCode = Dictionary(list.map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
         }
     }
 
@@ -200,7 +204,7 @@ public final class AppModel: ObservableObject {
     var uiLocale: Locale { AppLocalization.locale(for: settings.general.language) }
 
     func languageName(_ code: String) -> String {
-        languages.first { $0.code == code }?.displayName(chinese: showsChinese) ?? code
+        languagesByCode[code]?.displayName(chinese: showsChinese) ?? code
     }
 
     /// Saves an API key in the Keychain ("" removes it): the Keychain's

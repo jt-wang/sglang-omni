@@ -688,25 +688,39 @@ private struct RecordingDot: View {
 struct Waveform: View {
     var levels: [Float]
 
-    var body: some View {
-        GeometryReader { geometry in
-            let count = KeyboardModel.levelCount
-            HStack(alignment: .center, spacing: 2.5) {
-                ForEach(0..<count, id: \.self) { i in
-                    let index = levels.count - count + i
-                    let raw = index >= 0 ? Double(max(0, min(1, levels[index]))) : 0
-                    let shaped = raw > 0.005 ? pow(raw, 0.62) : 0
-                    let position = count > 1 ? Double(i) / Double(count - 1) : 0.5
-                    let envelope = 0.42 + 0.58 * sin(.pi * position)
-                    let barHeight = max(4, geometry.size.height * CGFloat(shaped * envelope))
-                    Capsule()
-                        .frame(width: 2.5, height: barHeight)
-                        .opacity(0.45 + 0.55 * shaped)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    private static let barWidth: CGFloat = 2.5
+    private static let spacing: CGFloat = 2.5
+    private static let envelopes: [Double] = {
+        let count = KeyboardModel.levelCount
+        return (0..<count).map { i in
+            let position = count > 1 ? Double(i) / Double(count - 1) : 0.5
+            return 0.42 + 0.58 * sin(.pi * position)
         }
-        .animation(.easeOut(duration: 0.11), value: levels)
+    }()
+
+    var body: some View {
+        Canvas { context, size in
+            let count = KeyboardModel.levelCount
+            let step = Self.barWidth + Self.spacing
+            let totalWidth = CGFloat(count) * Self.barWidth + CGFloat(max(0, count - 1)) * Self.spacing
+            let startX = (size.width - totalWidth) / 2
+            let offset = levels.count - count
+            let radius = Self.barWidth / 2
+            for i in 0..<count {
+                let index = offset + i
+                let raw = index >= 0 ? Double(max(0, min(1, levels[index]))) : 0
+                let shaped = raw > 0.005 ? pow(raw, 0.62) : 0
+                let barHeight = max(4, size.height * CGFloat(shaped * Self.envelopes[i]))
+                let rect = CGRect(
+                    x: startX + CGFloat(i) * step,
+                    y: (size.height - barHeight) / 2,
+                    width: Self.barWidth,
+                    height: barHeight
+                )
+                context.opacity = 0.45 + 0.55 * shaped
+                context.fill(Path(roundedRect: rect, cornerRadius: radius), with: .foreground)
+            }
+        }
     }
 }
 
@@ -854,13 +868,22 @@ enum Haptics {
 
     static func select() {
         #if os(iOS)
-        UISelectionFeedbackGenerator().selectionChanged()
+        selectionGenerator.selectionChanged()
         #endif
     }
 
     #if os(iOS)
+    private static let lightGenerator = UIImpactFeedbackGenerator(style: .light)
+    private static let mediumGenerator = UIImpactFeedbackGenerator(style: .medium)
+    private static let selectionGenerator = UISelectionFeedbackGenerator()
+
     private static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
-        UIImpactFeedbackGenerator(style: style).impactOccurred()
+        switch style {
+        case .medium:
+            mediumGenerator.impactOccurred()
+        default:
+            lightGenerator.impactOccurred()
+        }
     }
     #else
     private enum Style { case light, medium }

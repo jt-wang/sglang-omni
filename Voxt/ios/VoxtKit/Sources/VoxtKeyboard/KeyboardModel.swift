@@ -146,6 +146,10 @@ public final class KeyboardModel: ObservableObject {
     /// Between appear and disappear: a notification that comes later
     /// types nothing.
     private var onScreen = false
+    /// Avoids re-reading language.json on 100 ms recording level ticks.
+    private static let languageRefreshInterval: TimeInterval = 5
+    private var lastPhase: DictationState.Phase?
+    private var lastLanguageCheck = Date.distantPast
 
     public init(channel: DictationChannel?, input: TextInput, openApp: @escaping (URL) -> Void) {
         self.channel = channel
@@ -153,7 +157,7 @@ public final class KeyboardModel: ObservableObject {
         self.openApp = openApp
         // A keyboard shown again does not type an answer it typed before.
         lastTyped = channel?.state()?.resultID ?? 0
-        refresh()
+        refresh(checkLanguage: true)
     }
 
     deinit {
@@ -172,7 +176,7 @@ public final class KeyboardModel: ObservableObject {
             }
         }
         awaitingStop = nil
-        refresh()
+        refresh(checkLanguage: true)
         guard let channel, observation == nil else { return }
         observation = channel.observe(.state) { [weak self] in
             Task { @MainActor in self?.follow() }
@@ -388,7 +392,7 @@ public final class KeyboardModel: ObservableObject {
 
     private func follow() {
         if onScreen {
-            refresh()
+            refresh(checkLanguage: false)
         }
     }
 
@@ -401,16 +405,24 @@ public final class KeyboardModel: ObservableObject {
     }
 
     /// Reads the app's state: types a new answer, then shows the state.
-    func refresh() {
+    func refresh(checkLanguage: Bool = true) {
         guard let channel else {
             show(.needsFullAccess)
             return
         }
-        let preferredLanguage = channel.language()
-        if language != preferredLanguage {
-            language = preferredLanguage
+        let now = Date()
+        let state = channel.state()
+        let phase = state?.phase
+        let phaseChanged = phase != lastPhase
+        lastPhase = phase
+        if checkLanguage || phaseChanged || now.timeIntervalSince(lastLanguageCheck) >= Self.languageRefreshInterval {
+            lastLanguageCheck = now
+            let preferredLanguage = channel.language()
+            if language != preferredLanguage {
+                language = preferredLanguage
+            }
         }
-        guard let state = channel.state() else {
+        guard let state else {
             if saved != nil { saved = nil }
             show(.off)
             return
@@ -421,13 +433,13 @@ public final class KeyboardModel: ObservableObject {
         if state.resultID > lastTyped {
             lastTyped = state.resultID
             if !state.result.isEmpty {
-                let now = Field(input)
-                insert(state.result, at: now)
+                let field = Field(input)
+                insert(state.result, at: field)
                 try? channel.acknowledge(state.resultID)
             }
             note = state.message
         }
-        guard state.isAlive(at: Date()) else {
+        guard state.isAlive(at: now) else {
             if saved != nil { saved = nil }
             stage = nil
             awaitingStop = nil
@@ -439,7 +451,10 @@ public final class KeyboardModel: ObservableObject {
             if !ended {
                 // The app may not have started yet: the recording shows from the press.
                 if state.phase == .recording {
-                    levels = Array((levels + [state.level]).suffix(Self.levelCount))
+                    if levels.count >= Self.levelCount {
+                        levels.removeFirst(levels.count - Self.levelCount + 1)
+                    }
+                    levels.append(state.level)
                     show(.recording(state.level))
                 } else {
                     show(.recording(0))
@@ -455,7 +470,7 @@ public final class KeyboardModel: ObservableObject {
             awaitingStop = nil
         }
         let showTake = state.phase == .failed || (state.phase == .ready && cancelled.map {
-            state.command >= $0.command && Date().timeIntervalSince($0.at) < keptNotice
+            state.command >= $0.command && now.timeIntervalSince($0.at) < keptNotice
         } == true)
         let take = showTake ? state.take : nil
         if saved != take { saved = take }

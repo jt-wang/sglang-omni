@@ -139,16 +139,22 @@ public final class DictationChannel: @unchecked Sendable {
     /// Prefixes the Darwin notifications, which are system-wide.
     let name: String
     private let lock = NSLock()
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+    private var directoryCreated = false
+    private let commandURL: URL
+    private let stateURL: URL
+    private let ackURL: URL
+    private let languageURL: URL
 
     public init(directory: URL, name: String) {
         self.directory = directory
         self.name = name
+        commandURL = directory.appendingPathComponent("command.json")
+        stateURL = directory.appendingPathComponent("state.json")
+        ackURL = directory.appendingPathComponent("ack.json")
+        languageURL = directory.appendingPathComponent("language.json")
     }
-
-    private var commandURL: URL { directory.appendingPathComponent("command.json") }
-    private var stateURL: URL { directory.appendingPathComponent("state.json") }
-    private var ackURL: URL { directory.appendingPathComponent("ack.json") }
-    private var languageURL: URL { directory.appendingPathComponent("language.json") }
 
     private struct ResultAck: Codable {
         var resultID: Int
@@ -209,22 +215,31 @@ public final class DictationChannel: @unchecked Sendable {
     }
 
     private func write<T: Encodable>(_ value: T, to url: URL) throws {
-        let data = try JSONEncoder().encode(value)
         lock.lock()
         defer { lock.unlock() }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try encoder.encode(value)
+        if !directoryCreated {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            directoryCreated = true
+        }
         #if os(iOS)
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         #else
-        try data.write(to: url, options: .atomic)
+        let options: Data.WritingOptions = .atomic
         #endif
+        do {
+            try data.write(to: url, options: options)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: url, options: options)
+        }
     }
 
     private func read<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
         lock.lock()
-        let data = try? Data(contentsOf: url)
-        lock.unlock()
-        return data.flatMap { try? JSONDecoder().decode(type, from: $0) }
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? decoder.decode(type, from: data)
     }
 
     private func post(_ signal: Signal) {

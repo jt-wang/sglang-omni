@@ -32,13 +32,37 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
 
 /// The history, newest first, in one JSON file; at most limit entries.
 public final class HistoryStore: @unchecked Sendable {
+    private struct FileStamp: Equatable {
+        let inode: UInt64
+        let size: Int64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+    }
+
+    private enum StampState: Equatable {
+        case missing
+        case present(FileStamp)
+        case unreadable
+    }
+
     private let url: URL
     private let limit: Int
     private let lock = NSLock()
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+    private var directoryCreated = false
+    private var cached: [HistoryEntry]?
+    private var cachedStamp: StampState?
 
     public init(directory: URL, limit: Int = 500) {
         url = directory.appendingPathComponent("history.json")
         self.limit = limit
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        self.encoder = encoder
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        self.decoder = decoder
     }
 
     public func entries() -> [HistoryEntry] {
@@ -72,37 +96,80 @@ public final class HistoryStore: @unchecked Sendable {
         defer { lock.unlock() }
         var list = try read(moveCorruptAside: true)
         change(&list)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(list).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        if !directoryCreated {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            directoryCreated = true
+        }
+        let encoded = try encoder.encode(list)
+        let writeOptions: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        do {
+            try encoded.write(to: url, options: writeOptions)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try encoded.write(to: url, options: writeOptions)
+        }
+        cached = list
+        cachedStamp = currentStamp()
         return list
     }
 
-    /// Reads the history file. Missing files return []; unreadable files throw
-    /// so update() never overwrites existing history on a transient I/O error.
-    /// Corrupt JSON is moved aside to history.broken.json when moveCorruptAside is set.
+    /// Reads the history file, returning the in-memory cache when the file's
+    /// inode, size, and nanosecond mtime have not changed on disk. Missing
+    /// files return []; unreadable files throw so update() never overwrites
+    /// existing history on a transient I/O error. Corrupt JSON is moved aside
+    /// to history.broken.json when moveCorruptAside is set.
     private func read(moveCorruptAside: Bool) throws -> [HistoryEntry] {
+        let stamp = currentStamp()
+        if let cached, let cachedStamp, stamp != .unreadable, stamp == cachedStamp {
+            return cached
+        }
+        if stamp == .missing {
+            cached = []
+            cachedStamp = .missing
+            return []
+        }
         let data: Data
         do {
             data = try Data(contentsOf: url)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            cached = []
+            cachedStamp = .missing
             return []
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            cached = []
+            cachedStamp = .missing
             return []
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
         do {
-            return try decoder.decode([HistoryEntry].self, from: data)
+            let decoded = try decoder.decode([HistoryEntry].self, from: data)
+            cached = decoded
+            cachedStamp = stamp == .unreadable ? currentStamp() : stamp
+            return decoded
         } catch {
+            cached = nil
+            cachedStamp = nil
             if moveCorruptAside {
                 let aside = url.deletingPathExtension().appendingPathExtension("broken.json")
                 try? FileManager.default.removeItem(at: aside)
                 try? FileManager.default.moveItem(at: url, to: aside)
+                cached = []
+                cachedStamp = .missing
                 return []
             }
             throw error
         }
+    }
+
+    private func currentStamp() -> StampState {
+        var st = stat()
+        if stat(url.path, &st) == 0 {
+            return .present(FileStamp(
+                inode: st.st_ino,
+                size: st.st_size,
+                mtimeSec: st.st_mtimespec.tv_sec,
+                mtimeNsec: st.st_mtimespec.tv_nsec
+            ))
+        }
+        return errno == ENOENT ? .missing : .unreadable
     }
 }
