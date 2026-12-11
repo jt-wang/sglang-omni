@@ -50,6 +50,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     /// configuration change (such as Bluetooth switching from A2DP to HFP)
     /// re-arms the engine instead of interrupting the recording.
     static let startupRouteChangeGrace: TimeInterval = 1.0
+    /// Minimum interval between level meter updates (20 Hz max).
+    static let levelInterval: TimeInterval = 0.05
 
     enum ConfigurationChangeAction: Equatable {
         case rearmRecording
@@ -66,6 +68,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     /// and the current recording's callbacks.
     private var running = false
     private var recordingStartedAt: TimeInterval?
+    private var lastLevelAt: TimeInterval?
     private var onLevel: (@Sendable (Float) -> Void)?
     private var onInterrupted: (@Sendable () -> Void)?
     private var onLost: (@Sendable () -> Void)?
@@ -148,6 +151,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             self.onLevel = onLevel
             self.onInterrupted = onInterrupted
             recordingStartedAt = startedAt
+            lastLevelAt = nil
             running = true
         }
     }
@@ -363,6 +367,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         let recording = lock.withLock {
             running = false
             recordingStartedAt = nil
+            lastLevelAt = nil
             onLevel = nil
             onInterrupted = nil
             defer { samples = [] }
@@ -385,12 +390,19 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         _ = stop()
     }
 
-    /// Keeps chunk while recording; the recording's level callback then.
-    private func append(_ chunk: UnsafeBufferPointer<Float>) -> (@Sendable (Float) -> Void)? {
-        lock.withLock {
+    /// Keeps chunk while recording; returns the level callback at most once
+    /// per levelInterval to avoid 47 Hz main-actor redraw churn.
+    func append(_ chunk: UnsafeBufferPointer<Float>) -> (@Sendable (Float) -> Void)? {
+        let now = clock()
+        return lock.withLock {
             guard running else { return nil }
             samples.append(contentsOf: chunk)
-            return onLevel
+            guard let callback = onLevel else { return nil }
+            if let last = lastLevelAt, now >= last, now - last < Self.levelInterval {
+                return nil
+            }
+            lastLevelAt = now
+            return callback
         }
     }
 
@@ -402,6 +414,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         lock.withLock {
             running = false
             recordingStartedAt = nil
+            lastLevelAt = nil
             onLevel = nil
             onInterrupted = nil
             onLost = nil

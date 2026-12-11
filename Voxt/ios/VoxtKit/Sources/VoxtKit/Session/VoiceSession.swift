@@ -244,8 +244,25 @@ public final class VoiceSession: ObservableObject {
     private func recognize(_ recording: Recording) {
         let snapshot = settings()
         state = .recognizing
+        // Release the recording buffer as soon as speech recognition finishes
+        // instead of holding multi-MB audio across the language-model call.
+        final class Box: @unchecked Sendable {
+            var recording: Recording?
+            init(_ recording: Recording) { self.recording = recording }
+        }
+        let box = Box(recording)
         work = Task { [weak self] in
-            await self?.run(recording: recording, settings: snapshot)
+            guard let self else { return }
+            let text: String?
+            do {
+                guard let audio = box.recording else { return }
+                box.recording = nil
+                text = await self.transcribe(recording: audio, settings: snapshot)
+            }
+            guard let text, !Task.isCancelled else { return }
+            self.speech = text
+            self.state = .composing
+            await self.compose(speech: text, settings: snapshot)
         }
     }
 
@@ -294,28 +311,32 @@ public final class VoiceSession: ObservableObject {
         defer { takes.release(id) }
         newTake = false
         kept = nil
-        // A long take is tens of megabytes of audio: read it off the main
-        // actor so a retry does not freeze the interface while it loads.
-        let loaded: (take: Take, recording: Recording)? = await Task.detached(priority: .userInitiated) {
-            guard let saved = takes.takes().first(where: { $0.id == id }),
-                  let recording = try? takes.recording(id) else { return nil }
-            return (take: saved, recording: recording)
-        }.value
-        // The load awaited: the session may have started something else since.
-        guard !isBusy else { return }
-        guard let saved = loaded else {
-            state = .failed(.noSpeech)
-            return
+        do {
+            // A long take is tens of megabytes of audio: read it off the main
+            // actor so a retry does not freeze the interface while it loads,
+            // and drop the local reference before awaiting work so it is freed
+            // once speech recognition completes.
+            let loaded: (take: Take, recording: Recording)? = await Task.detached(priority: .userInitiated) {
+                guard let saved = takes.takes().first(where: { $0.id == id }),
+                      let recording = try? takes.recording(id) else { return nil }
+                return (take: saved, recording: recording)
+            }.value
+            // The load awaited: the session may have started something else since.
+            guard !isBusy else { return }
+            guard let saved = loaded else {
+                state = .failed(.noSpeech)
+                return
+            }
+            reset(keepTurns: false)
+            take = id
+            takeWritten = true
+            written = saved.recording.samples.count
+            feature = saved.take.feature
+            source = saved.take.source
+            turns = saved.take.turns
+            started = Date().addingTimeInterval(-saved.recording.duration)
+            recognize(saved.recording)
         }
-        reset(keepTurns: false)
-        take = id
-        takeWritten = true
-        written = saved.recording.samples.count
-        feature = saved.take.feature
-        source = saved.take.source
-        turns = saved.take.turns
-        started = Date().addingTimeInterval(-saved.recording.duration)
-        recognize(saved.recording)
         await work?.value
     }
 
@@ -389,7 +410,7 @@ public final class VoiceSession: ObservableObject {
         state = .idle
     }
 
-    private func run(recording: Recording, settings: AppSettings) async {
+    private func transcribe(recording: Recording, settings: AppSettings) async -> String? {
         // On-device Apple speech does not auto-detect, so keep the explicit main
         // language (or nil when "Same as this iPhone" to preserve the device locale).
         // Remote Whisper auto-detects when the user speaks other languages.
@@ -400,17 +421,12 @@ public final class VoiceSession: ObservableObject {
             language = feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
         }
         let engine = env.speech(settings, env.keys)
-        let text: String
         do {
-            text = try await engine.transcribe(SpeechInput(recording: recording, language: language, terms: settings.activeTerms))
+            return try await engine.transcribe(SpeechInput(recording: recording, language: language, terms: settings.activeTerms))
         } catch {
             finish(problem: Self.problem(speech: error))
-            return
+            return nil
         }
-        guard !Task.isCancelled else { return }
-        speech = text
-        state = .composing
-        await compose(speech: text, settings: settings)
     }
 
     private func compose(speech text: String, settings: AppSettings) async {

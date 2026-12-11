@@ -122,7 +122,7 @@ public struct VoxtCore: CoreService {
             return Data(#"{"error":{"code":"reply","message":"no reply"}}"#.utf8)
         }
         defer { VoxtCoreFree(reply) }
-        return Data(String(cString: reply).utf8)
+        return Data(bytes: reply, count: strlen(reply))
     }
 }
 
