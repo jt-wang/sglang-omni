@@ -28,6 +28,10 @@ struct VoiceView: View {
                         turnsStrip
                     }
 
+                    if session.state == .recording && !session.liveTranscript.isEmpty {
+                        liveTranscriptCard(session.liveTranscript)
+                    }
+
                     ResultCard(
                         session: session,
                         onHandoff: { targetFeature in
@@ -74,6 +78,37 @@ struct VoiceView: View {
 
     private var shouldShowLatestCard: Bool {
         session.feature == .transcribe && session.state == .idle && session.result.isEmpty
+    }
+
+    // MARK: - Live Streaming Transcript Preview
+
+    private func liveTranscriptCard(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                VoxtRecordingDot()
+                Text(L("Live preview"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textMuted.color)
+                Spacer()
+            }
+            Text(text)
+                .font(.system(size: 15.5, weight: .regular))
+                .lineSpacing(3)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .animation(.easeOut(duration: 0.12), value: text)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(theme.colors.elevatedCard.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+        )
+        .accessibilityIdentifier("voice.liveTranscript")
     }
 
     // MARK: - Latest / Empty Transcript Card

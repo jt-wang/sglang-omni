@@ -64,6 +64,44 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("settings.broken.json").path))
     }
 
+    @Test func v1SettingsMigrateToNaturalStructureWhileRespectingV2OptOut() throws {
+        let dir = scratchDirectory()
+        let v1 = #"{"version":1,"transcribe":{"cleanup":true,"structure":false,"prompt":"keep concise"}}"#
+        try Data(v1.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let migrated = SettingsStore(directory: dir).load()
+        #expect(migrated.version == AppSettings.currentVersion)
+        #expect(migrated.transcribe.structure == true)
+        #expect(migrated.transcribe.prompt == "keep concise")
+
+        let v2OptOut = #"{"version":2,"transcribe":{"cleanup":true,"structure":false,"prompt":""}}"#
+        try Data(v2OptOut.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let respected = SettingsStore(directory: dir).load()
+        #expect(respected.version == 2)
+        #expect(respected.transcribe.structure == false)
+    }
+
+    @Test func developerDefaultsResetRestoresTuningAndCustomPromptsWithoutHidingMenu() {
+        var s = AppSettings()
+        s.developer.enabled = true
+        s.developer.liveStreamingEnabled = false
+        s.developer.speculativeHeadStartEnabled = false
+        s.transcribe.structure = false
+        s.transcribe.prompt = "custom transcribe rule"
+        s.translate.prompt = "custom translate rule"
+        s.rewrite.prompt = "custom rewrite rule"
+
+        s.resetDeveloperDefaults()
+
+        #expect(s.developer.enabled == true)
+        #expect(s.developer.liveStreamingEnabled == true)
+        #expect(s.developer.speculativeHeadStartEnabled == true)
+        #expect(s.transcribe.cleanup == true)
+        #expect(s.transcribe.structure == true)
+        #expect(s.transcribe.prompt.isEmpty)
+        #expect(s.translate.prompt.isEmpty)
+        #expect(s.rewrite.prompt.isEmpty)
+    }
+
     @Test func mainLanguageFollowsTheDevice() {
         var s = AppSettings()
         #expect(s.mainLanguage(preferred: ["zh-Hans-CN"]) == "zh")

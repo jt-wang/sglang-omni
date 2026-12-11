@@ -189,3 +189,17 @@
 "Discard?" = "Discard?";
 "Keyboard awake — switch back to speak" = "Keyboard awake — switch back to speak";
 "Dismiss" = "Dismiss";
+"Live preview" = "Live preview";
+"Developer options" = "Developer options";
+"Latency tuning and prompt overrides" = "Latency tuning and prompt overrides";
+"Developer options unlocked" = "Developer options unlocked";
+"Live streaming recognition" = "Live streaming recognition";
+"Speculative pre-cleanup" = "Speculative pre-cleanup";
+"Latency & pipeline" = "Latency & pipeline";
+"Streams audio while you speak and pre-runs cleanup on pauses so results appear almost immediately after you stop." = "Streams audio while you speak and pre-runs cleanup on pauses so results appear almost immediately after you stop.";
+"Prompt rules" = "Prompt rules";
+"Default" = "Default";
+"Custom" = "Custom";
+"Reset developer options to defaults" = "Reset developer options to defaults";
+"Defaults restored" = "Defaults restored";
+"Hide developer options" = "Hide developer options";

@@ -110,7 +110,21 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var terms: [Term] = []
     }
 
-    public var version = 1
+    /// Developer / power-user fine-tuning options (hidden by default; unlocked from Settings).
+    public struct Developer: Codable, Equatable, Sendable {
+        public init() {}
+
+        /// Whether the Developer section is visible in Settings.
+        public var enabled = false
+        /// Streams audio to the ASR engine during recording when supported.
+        public var liveStreamingEnabled = true
+        /// Pre-runs LLM cleanup on speech pauses and at Stop to hide latency.
+        public var speculativeHeadStartEnabled = true
+    }
+
+    public static let currentVersion = 2
+
+    public var version = AppSettings.currentVersion
     public var general = General()
     public var transcribe = FeatureSettings(cleanup: true, structure: true)
     public var translate = Translate()
@@ -120,6 +134,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var dictionary = Dictionary()
     public var snippets: [Snippet] = []
     public var keyboard = Keyboard()
+    public var developer = Developer()
     /// The feature the voice screen opens with.
     public var lastFeature = Feature.transcribe
 
@@ -147,6 +162,21 @@ public extension AppSettings {
     /// The notes the requests carry.
     var activeNotes: String? {
         dictionary.enabled && !dictionary.notes.isEmpty ? dictionary.notes : nil
+    }
+
+    /// Resets developer tuning toggles and custom feature rules back to factory defaults
+    /// without hiding the Developer section or clearing API keys/dictionary.
+    mutating func resetDeveloperDefaults() {
+        let keepVisible = developer.enabled
+        developer = Developer()
+        developer.enabled = keepVisible
+        transcribe.cleanup = true
+        transcribe.structure = true
+        transcribe.prompt = ""
+        translate.cleanup = true
+        translate.prompt = ""
+        rewrite.cleanup = true
+        rewrite.prompt = ""
     }
 }
 
@@ -216,9 +246,17 @@ public final class SettingsStore: @unchecked Sendable {
     /// whole document, which would reset the user's settings.
     static func decode(_ data: Data) throws -> AppSettings {
         let saved = try JSONSerialization.jsonObject(with: data)
+        let savedVersion = (saved as? [String: Any])?["version"] as? Int ?? 1
         let defaults = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings()))
         let merged = try JSONSerialization.data(withJSONObject: merge(saved, over: defaults))
-        return try JSONDecoder().decode(AppSettings.self, from: merged)
+        var settings = try JSONDecoder().decode(AppSettings.self, from: merged)
+        if savedVersion < AppSettings.currentVersion {
+            // One-time migration from v1 -> v2: enable natural paragraphing for existing upgraders.
+            // Once saved at v2, an explicit user opt-out (structure = false) is respected.
+            settings.transcribe.structure = true
+            settings.version = AppSettings.currentVersion
+        }
+        return settings
     }
 
     private static func merge(_ value: Any, over base: Any) -> Any {

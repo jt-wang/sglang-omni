@@ -4,7 +4,7 @@ import SwiftUI
 ///
 /// Uses the system SF Pro hierarchy so Chinese, Japanese, Korean, and Latin render
 /// natively at every Accessibility size, with tight negative tracking on titles
-/// (`jingtao.io` / `DSH Anywhere` discipline) and tabular digits for timers and durations.
+/// and tabular digits for timers and durations.
 public enum VoxtTextRole: Sendable {
     /// Large page headline (28 pt semibold, tight tracking).
     case display

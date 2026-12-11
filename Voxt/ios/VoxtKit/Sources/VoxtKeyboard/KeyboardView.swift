@@ -434,10 +434,20 @@ public struct KeyboardView: View {
                 }
             }
 
-            Text(K("Tap to finish"))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(theme.colors.textSecondary.color)
-                .frame(minHeight: 26)
+            if !model.liveTranscript.isEmpty {
+                Text(model.liveTranscript)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 26)
+            } else {
+                Text(K("Tap to finish"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(minHeight: 26)
+            }
         }
         .padding(.horizontal, VoxtSpacing.sp4)
     }
@@ -638,7 +648,7 @@ public struct KeyboardView: View {
 
 #if os(iOS)
 /// Hosts a real `UIButton` wired to `UIInputViewController.handleInputModeList(from:with:)`
-/// so long-pressing the globe key opens the native iOS keyboard switcher (learned from Voxt 1.x).
+/// so long-pressing the globe key opens the native iOS keyboard switcher.
 private struct NativeNextKeyboardKey: UIViewRepresentable {
     let accessibilityLabel: String
     let diameter: CGFloat

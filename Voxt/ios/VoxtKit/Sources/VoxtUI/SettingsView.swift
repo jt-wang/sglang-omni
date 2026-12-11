@@ -10,6 +10,9 @@ struct SettingsView: View {
     @State private var search = ""
     @State private var showDictionary = false
     @State private var copiedVersion = false
+    @State private var versionTapCount = 0
+    @State private var lastVersionTap = Date.distantPast
+    @State private var developerUnlockedNotice = false
     @Environment(\.voxtTheme) private var theme
 
     private var query: String {
@@ -41,8 +44,13 @@ struct SettingsView: View {
         matches(L("Dictionary"), L("Snippets"), L("Terms"), L("Notes"))
     }
 
+    private var showDeveloperSection: Bool {
+        model.settings.developer.enabled
+            && matches(L("Developer options"), "developer", "debug", "prompt", "streaming", "headstart")
+    }
+
     private var hasAnyMatch: Bool {
-        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection
+        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection || showDeveloperSection
     }
 
     var body: some View {
@@ -225,6 +233,20 @@ struct SettingsView: View {
                 }
             }
 
+            if showDeveloperSection {
+                Section {
+                    NavigationLink {
+                        DeveloperSettings(model: model)
+                    } label: {
+                        VoxtSettingRow(
+                            title: L("Developer options"),
+                            subtitle: L("Latency tuning and prompt overrides")
+                        )
+                    }
+                    .accessibilityIdentifier("settings.developer")
+                }
+            }
+
             if query.isEmpty {
                 Section {
                     Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
@@ -236,17 +258,13 @@ struct SettingsView: View {
 
                 Section {
                     Button {
-                        Clipboard.copy("Voxt \(AppBuildInfo.currentDisplay)")
-                        VoxtHaptics.lightImpact()
-                        copiedVersion = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.5))
-                            copiedVersion = false
-                        }
+                        handleVersionTap()
                     } label: {
                         VoxtSettingRow(
                             title: L("Version"),
-                            value: copiedVersion ? L("Copied") : AppBuildInfo.currentDisplay
+                            value: developerUnlockedNotice
+                                ? L("Developer options unlocked")
+                                : (copiedVersion ? L("Copied") : AppBuildInfo.currentDisplay)
                         )
                     }
                     .buttonStyle(.plain)
@@ -289,6 +307,117 @@ struct SettingsView: View {
         if !model.settings.dictionary.enabled { return L("Off") }
         let count = model.settings.dictionary.terms.count
         return count == 0 ? L("On") : "\(count)"
+    }
+
+    private func handleVersionTap() {
+        let now = Date()
+        if now.timeIntervalSince(lastVersionTap) > 3 {
+            versionTapCount = 0
+        }
+        lastVersionTap = now
+        versionTapCount += 1
+
+        if !model.settings.developer.enabled && versionTapCount >= 5 {
+            versionTapCount = 0
+            model.settings.developer.enabled = true
+            VoxtHaptics.success()
+            developerUnlockedNotice = true
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                developerUnlockedNotice = false
+            }
+            return
+        }
+
+        Clipboard.copy("Voxt \(AppBuildInfo.currentDisplay)")
+        VoxtHaptics.lightImpact()
+        copiedVersion = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            copiedVersion = false
+        }
+    }
+}
+
+struct DeveloperSettings: View {
+    @ObservedObject var model: AppModel
+    @State private var resetDone = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(L("Live streaming recognition"), isOn: $model.settings.developer.liveStreamingEnabled)
+                Toggle(L("Speculative pre-cleanup"), isOn: $model.settings.developer.speculativeHeadStartEnabled)
+            } header: {
+                VoxtSectionHeader(L("Latency & pipeline"))
+                    .textCase(nil)
+            } footer: {
+                Text(L("Streams audio while you speak and pre-runs cleanup on pauses so results appear almost immediately after you stop."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            Section {
+                NavigationLink {
+                    FeatureSettingsView(title: L("Transcribe"), feature: $model.settings.transcribe, structure: true)
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Transcribe"),
+                        value: model.settings.transcribe.prompt.isEmpty ? L("Default") : L("Custom")
+                    )
+                }
+
+                NavigationLink {
+                    TranslateSettings(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Translate"),
+                        value: model.settings.translate.prompt.isEmpty ? L("Default") : L("Custom")
+                    )
+                }
+
+                NavigationLink {
+                    FeatureSettingsView(title: L("Rewrite"), feature: $model.settings.rewrite, structure: false)
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Rewrite"),
+                        value: model.settings.rewrite.prompt.isEmpty ? L("Default") : L("Custom")
+                    )
+                }
+            } header: {
+                VoxtSectionHeader(L("Prompt rules"))
+                    .textCase(nil)
+            }
+
+            Section {
+                Button {
+                    model.settings.resetDeveloperDefaults()
+                    VoxtHaptics.success()
+                    resetDone = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        resetDone = false
+                    }
+                } label: {
+                    VoxtSettingRow(
+                        title: resetDone ? L("Defaults restored") : L("Reset developer options to defaults")
+                    )
+                }
+                .accessibilityIdentifier("developer.reset")
+
+                Button(role: .destructive) {
+                    model.settings.developer.enabled = false
+                    dismiss()
+                } label: {
+                    Text(L("Hide developer options"))
+                }
+                .accessibilityIdentifier("developer.hide")
+            }
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(L("Developer options"))
     }
 }
 

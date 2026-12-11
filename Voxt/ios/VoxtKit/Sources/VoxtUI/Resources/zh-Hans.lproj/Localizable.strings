@@ -189,3 +189,17 @@
 "Discard?" = "放弃？";
 "Keyboard awake — switch back to speak" = "键盘已唤醒，切回原 App 即可说话";
 "Dismiss" = "知道了";
+"Live preview" = "实时字幕";
+"Developer options" = "开发者选项";
+"Latency tuning and prompt overrides" = "延迟调优与提示词微调";
+"Developer options unlocked" = "已开启开发者选项";
+"Live streaming recognition" = "边说边流式识别";
+"Speculative pre-cleanup" = "停顿预测预整理";
+"Latency & pipeline" = "延迟与管线";
+"Streams audio while you speak and pre-runs cleanup on pauses so results appear almost immediately after you stop." = "说话时同步流式识别，并在停顿与停止瞬间预跑整理，让结果几乎秒出。";
+"Prompt rules" = "提示词规则";
+"Default" = "默认";
+"Custom" = "自定义";
+"Reset developer options to defaults" = "一键恢复默认设置";
+"Defaults restored" = "已恢复默认";
+"Hide developer options" = "隐藏开发者选项";

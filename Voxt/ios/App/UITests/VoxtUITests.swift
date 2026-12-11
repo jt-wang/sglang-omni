@@ -202,9 +202,9 @@ final class VoxtUITests: XCTestCase {
     }
 
     func test8CancelledRecordingIsKeptAndRetried() {
-        // The keyboard's banner sits above every tab; Cancel must stay reachable under it.
         turnOnReadyKeyboard()
-        XCTAssertTrue(app.buttons["keyboard.turnOff"].waitForExistence(timeout: 5), "the keyboard banner shows")
+        // Keyboard active state no longer clutters the top of every tab; Turn off lives in Settings -> Voxt keyboard.
+        XCTAssertFalse(app.buttons["keyboard.turnOff"].exists, "the root screen should stay clean without a persistent top banner")
         let record = transcribeButton()
         startRecording(record)
         sleep(2)

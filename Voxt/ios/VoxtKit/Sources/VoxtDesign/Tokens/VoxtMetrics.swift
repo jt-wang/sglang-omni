@@ -11,7 +11,7 @@ public enum VoxtSpacing {
     public static let sp3: CGFloat = 12
     /// 16 pt — standard container padding and vertical rhythm.
     public static let sp4: CGFloat = 16
-    /// 20 pt — horizontal page gutter (iOS & DSH Anywhere standard).
+    /// 20 pt — horizontal page gutter.
     public static let sp5: CGFloat = 20
     /// 24 pt — section spacing.
     public static let sp6: CGFloat = 24

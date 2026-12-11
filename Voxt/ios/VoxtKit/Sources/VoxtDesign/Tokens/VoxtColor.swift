@@ -128,7 +128,7 @@ public struct VoxtGreyScale: Equatable, Sendable {
 /// Pure monochrome semantic color roles for one appearance (light or dark, standard or increased contrast).
 ///
 /// Aligned with Voxt 2.x desktop (`Voxt/ui_tokens.go` — where the main recording HUD and
-/// `Success`/`Warning` are strictly monochrome), `jingtao.io`, and DSH Anywhere (`nsh.json`):
+/// `Success`/`Warning` are strictly monochrome) for a pure neutral iOS palette:
 /// 1. Pure black, white, and 10-step neutral grey across all chrome, recording states, and notices.
 /// 2. One filled primary `ink` action per screen; everything else steps down to Liquid Glass, hairline, or subtle grey.
 /// 3. Zero decorative accent color (no default iOS blue, no orange-red recording orbs, no green/amber chrome).
@@ -188,7 +188,7 @@ public struct VoxtPalette: Equatable, Sendable {
     public let recordSoft: VoxtColorValue
     /// Foreground label/glyph drawn on a filled `record` surface (`gray0`).
     public let onRecord: VoxtColorValue
-    /// Active/ready indicator dot (`gray9` monochrome ink, matching DSH Anywhere & desktop).
+    /// Active/ready indicator dot (`gray9` monochrome ink, matching desktop).
     public let live: VoxtColorValue
     /// Non-fatal warning icon/label (`gray8` / `textSecondary`, matching desktop `ui_tokens.go`).
     public let warning: VoxtColorValue

@@ -57,6 +57,8 @@ public struct SessionEnvironment: Sendable {
     public var enableLiveStreaming: Bool = true
     /// How often live PCM chunks are forwarded to the active streaming ASR session.
     public var streamInterval: Duration = .milliseconds(200)
+    /// Silence pause before launching a speculative background cleanup on the current partial transcript.
+    public var headStartPauseDuration: Duration = .milliseconds(900)
 
     public init(core: CoreService, recorder: AudioRecorder, keys: KeyStore, history: HistoryStore,
                 speech: @escaping @Sendable (AppSettings, KeyStore) -> SpeechEngine,
@@ -97,6 +99,7 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var level: Float = 0
     @Published public private(set) var levels: [Float] = []
     @Published public private(set) var startedAt: Date?
+    @Published public private(set) var liveTranscript = ""
     @Published public private(set) var speech = ""
     @Published public private(set) var result = ""
     @Published public private(set) var title = ""
@@ -125,6 +128,9 @@ public final class VoiceSession: ObservableObject {
     private var liveStream: (any StreamingSpeechSession)?
     private var liveStreamFailed = false
     private var streamSent = 0
+    private var speculative: SpeculativeCleaner?
+    private var headStartTask: Task<Void, Never>?
+    private var latestPartial = ""
     private var started = Date()
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
@@ -257,17 +263,25 @@ public final class VoiceSession: ObservableObject {
         flushing?.cancel()
         streamTask?.cancel()
         streamTask = nil
+        headStartTask?.cancel()
+        headStartTask = nil
         let activeLiveStream = liveStream
         let sentCount = streamSent
         let streamBroken = liveStreamFailed
+        let activeSpeculative = speculative
+        let stopPartial = latestPartial
         liveStream = nil
         liveStreamFailed = false
         streamSent = 0
+        speculative = nil
+        latestPartial = ""
+        liveTranscript = ""
         if take != nil, written < recording.samples.count { append(recording.samples[written...]) }
         level = 0
         levels = []
         startedAt = nil
         guard recording.duration >= env.minimumSeconds else {
+            activeSpeculative?.cancelAll()
             if let activeLiveStream {
                 Task { await activeLiveStream.cancel() }
             }
@@ -279,15 +293,39 @@ public final class VoiceSession: ObservableObject {
         if let take, takeWritten {
             try? env.takes?.mark(take, .recording, feature: feature, source: takeSource, turns: turns)
         }
-        recognize(recording, liveStream: streamBroken ? nil : activeLiveStream, streamSent: sentCount)
+        let snapshot = settings()
+        // Stop-time HeadStart: overlap ASR finalization with speculative LLM cleanup when we already have a partial.
+        if let activeSpeculative,
+           feature == .transcribe,
+           snapshot.transcribe.cleanup,
+           !stopPartial.isEmpty {
+            let req = Self.request(
+                feature: .transcribe,
+                speech: stopPartial,
+                source: "",
+                turns: [],
+                settings: snapshot,
+                keys: env.keys
+            )
+            activeSpeculative.speculate(text: stopPartial, request: req)
+        }
+        recognize(
+            recording,
+            liveStream: streamBroken ? nil : activeLiveStream,
+            streamSent: sentCount,
+            speculative: activeSpeculative,
+            settingsSnapshot: snapshot
+        )
     }
 
     private func recognize(
         _ recording: Recording,
         liveStream: (any StreamingSpeechSession)? = nil,
-        streamSent: Int = 0
+        streamSent: Int = 0,
+        speculative: SpeculativeCleaner? = nil,
+        settingsSnapshot: AppSettings? = nil
     ) {
-        let snapshot = settings()
+        let snapshot = settingsSnapshot ?? settings()
         state = .recognizing
         // Release the recording buffer as soon as speech recognition finishes
         // instead of holding multi-MB audio across the language-model call.
@@ -297,10 +335,16 @@ public final class VoiceSession: ObservableObject {
         }
         let box = Box(recording)
         work = Task { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                speculative?.cancelAll()
+                return
+            }
             let text: String?
             do {
-                guard let audio = box.recording else { return }
+                guard let audio = box.recording else {
+                    speculative?.cancelAll()
+                    return
+                }
                 box.recording = nil
                 if let liveStream {
                     if let streamed = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent) {
@@ -315,10 +359,13 @@ public final class VoiceSession: ObservableObject {
                     text = await self.transcribe(recording: audio, settings: snapshot)
                 }
             }
-            guard let text, !Task.isCancelled else { return }
+            guard let text, !Task.isCancelled else {
+                speculative?.cancelAll()
+                return
+            }
             self.speech = text
             self.state = .composing
-            await self.compose(speech: text, settings: snapshot)
+            await self.compose(speech: text, settings: snapshot, speculative: speculative)
         }
     }
 
@@ -349,6 +396,12 @@ public final class VoiceSession: ObservableObject {
         warmupTask = nil
         streamTask?.cancel()
         streamTask = nil
+        headStartTask?.cancel()
+        headStartTask = nil
+        speculative?.cancelAll()
+        speculative = nil
+        latestPartial = ""
+        liveTranscript = ""
         if let active = liveStream {
             liveStream = nil
             Task { await active.cancel() }
@@ -475,6 +528,12 @@ public final class VoiceSession: ObservableObject {
 
     private func reset(keepTurns: Bool) {
         stopRequested = false
+        headStartTask?.cancel()
+        headStartTask = nil
+        speculative?.cancelAll()
+        speculative = nil
+        latestPartial = ""
+        liveTranscript = ""
         speech = ""
         result = ""
         title = ""
@@ -502,12 +561,21 @@ public final class VoiceSession: ObservableObject {
         }
 
         streamTask?.cancel()
+        headStartTask?.cancel()
+        headStartTask = nil
+        speculative?.cancelAll()
+        speculative = nil
+        latestPartial = ""
+        liveTranscript = ""
         liveStream = nil
         liveStreamFailed = false
         streamSent = 0
-        guard env.enableLiveStreaming,
+        guard env.enableLiveStreaming && snapshot.developer.liveStreamingEnabled,
               let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
             return
+        }
+        if feature == .transcribe && snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled {
+            speculative = SpeculativeCleaner(core: env.core)
         }
         let lang = speechLanguage(for: snapshot)
         let terms = snapshot.activeTerms
@@ -521,6 +589,11 @@ public final class VoiceSession: ObservableObject {
                 guard !Task.isCancelled, self.state == .recording else {
                     await session.cancel()
                     return
+                }
+                session.setPartialHandler { [weak self] partial in
+                    Task { @MainActor in
+                        self?.handleLivePartial(partial)
+                    }
                 }
                 self.liveStream = session
                 while !Task.isCancelled, self.state == .recording {
@@ -575,10 +648,48 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
-    private func compose(speech text: String, settings: AppSettings) async {
+    private func handleLivePartial(_ partial: String) {
+        guard state == .recording else { return }
+        let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != latestPartial else { return }
+        latestPartial = trimmed
+        liveTranscript = trimmed
+
+        headStartTask?.cancel()
+        guard let speculative,
+              feature == .transcribe,
+              trimmed.count >= 6 else {
+            return
+        }
+        let snapshot = settings()
+        guard snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled else { return }
+        let pauseDelay = env.headStartPauseDuration
+        let req = Self.request(
+            feature: .transcribe,
+            speech: trimmed,
+            source: "",
+            turns: [],
+            settings: snapshot,
+            keys: env.keys
+        )
+        headStartTask = Task { [weak self] in
+            try? await Task.sleep(for: pauseDelay)
+            guard !Task.isCancelled, let self, self.state == .recording else { return }
+            speculative.speculate(text: trimmed, request: req)
+        }
+    }
+
+    private func compose(speech text: String, settings: AppSettings, speculative: SpeculativeCleaner? = nil) async {
         let request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
         do {
-            let answer = try await env.core.process(request)
+            let answer: ProcessResult
+            if let speculative, feature == .transcribe, settings.transcribe.cleanup,
+               let precomputed = await speculative.resolve(finalText: text) {
+                answer = precomputed
+            } else {
+                speculative?.cancelAll()
+                answer = try await env.core.process(request)
+            }
             guard !Task.isCancelled else { return }
             result = answer.text
             title = answer.title ?? ""

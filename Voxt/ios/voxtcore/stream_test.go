@@ -308,6 +308,78 @@ func TestTranscribeUsesChinesePromptWhenSpeechIsPredominantlyChinese(t *testing.
 	}
 }
 
+func TestTranscribeStructureInjectsNaturalParagraphingGuidanceChineseAndEnglish(t *testing.T) {
+	captureSystem := func(text, mainLang string, structure bool, userRules string) string {
+		var captured llm.Request
+		backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+			captured = req
+			return llm.Response{Text: "<output>ok</output>"}, nil
+		}}
+		_, err := transcribe(context.Background(), backend, nil, ProcessRequest{
+			Task:         "transcribe",
+			Text:         text,
+			MainLanguage: mainLang,
+			Feature:      Feature{Cleanup: true, Structure: structure, Prompt: userRules},
+		})
+		if err != nil {
+			t.Fatalf("transcribe failed: %v", err)
+		}
+		for _, m := range captured.Messages {
+			if m.Role == "system" {
+				return m.Content
+			}
+		}
+		return ""
+	}
+
+	zhSys := captureSystem("首先我觉得界面很简洁，其次分段也很自然。", "en", true, "口吻更亲切")
+	if !strings.Contains(zhSys, "自然成文与分段") || !strings.Contains(zhSys, "空行") {
+		t.Fatalf("expected Chinese natural paragraphing guidance when Structure=true, got: %q", zhSys)
+	}
+	if strings.Index(zhSys, "自然成文与分段") > strings.Index(zhSys, "附加规则：") {
+		t.Fatalf("expected user rules after built-in natural paragraphing guidance")
+	}
+
+	zhNoStruct := captureSystem("首先我觉得界面很简洁。", "zh", false, "")
+	if strings.Contains(zhNoStruct, "自然成文与分段") {
+		t.Fatalf("did not expect natural paragraphing guidance when Structure=false")
+	}
+
+	enSys := captureSystem("First the UI is super clean. Second the paragraph breaks feel natural.", "en", true, "")
+	if !strings.Contains(enSys, "Natural flow and paragraphing") || !strings.Contains(enSys, "blank lines") {
+		t.Fatalf("expected English natural paragraphing guidance when Structure=true, got: %q", enSys)
+	}
+}
+
+func TestTranscribeStructureSystemPromptIsCacheStableAcrossInputs(t *testing.T) {
+	var systems []string
+	backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				systems = append(systems, m.Content)
+			}
+		}
+		return llm.Response{Text: "<output>ok</output>"}, nil
+	}}
+	for _, sample := range []string{
+		"明天见。",
+		"今天讨论了三件事：第一是界面简洁度，第二是长短文自适应分段，第三是保留说话人原本的语气，最后确认一下周五上线时间。",
+	} {
+		_, err := transcribe(context.Background(), backend, nil, ProcessRequest{
+			Task:         "transcribe",
+			Text:         sample,
+			MainLanguage: "zh",
+			Feature:      Feature{Cleanup: true, Structure: true},
+		})
+		if err != nil {
+			t.Fatalf("transcribe failed: %v", err)
+		}
+	}
+	if len(systems) != 2 || systems[0] != systems[1] {
+		t.Fatalf("expected byte-identical system prompt across short and long inputs for KV cache reuse")
+	}
+}
+
 type fakeChatter struct {
 	fn func(ctx context.Context, req llm.Request) (llm.Response, error)
 }
