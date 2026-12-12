@@ -3,7 +3,18 @@ package gtcrn
 import (
 	"encoding/binary"
 	"math"
+	"sync"
 )
+
+var enginePool = sync.Pool{
+	New: func() any {
+		eng, err := NewEngine()
+		if err != nil {
+			return nil
+		}
+		return eng
+	},
+}
 
 // Engine runs streaming frame-by-frame GTCRN speech enhancement over 16 kHz
 // mono audio (512-sample STFT window, 256-sample / 16 ms hop). Not safe for
@@ -289,10 +300,18 @@ func (e *Engine) processWindow() []float32 {
 // DenoisePCM16 runs GTCRN over a complete 16 kHz mono little-endian PCM16 buffer
 // with exact sample-for-sample length alignment.
 func DenoisePCM16(pcm []byte) ([]byte, error) {
-	eng, err := NewEngine()
-	if err != nil {
-		return nil, err
+	var eng *Engine
+	if pooled, ok := enginePool.Get().(*Engine); ok && pooled != nil {
+		pooled.Reset()
+		eng = pooled
+	} else {
+		var err error
+		eng, err = NewEngine()
+		if err != nil {
+			return nil, err
+		}
 	}
+	defer enginePool.Put(eng)
 	n := len(pcm) / 2
 	if n == 0 {
 		return []byte{}, nil
@@ -300,6 +319,16 @@ func DenoisePCM16(pcm []byte) ([]byte, error) {
 	in := make([]float32, n)
 	for i := range n {
 		in[i] = float32(int16(binary.LittleEndian.Uint16(pcm[i*2:]))) / 32768.0
+	}
+	// Pre-warm the causal GRU state on up to 64 ms (4 hops) of the clip's own
+	// lead-in when the clip is >= 200 ms, eliminating the cold-start frame-0
+	// noise burst that can otherwise cause false-positive VAD triggers in loud cabins.
+	if n >= SampleRate/5 {
+		warmLen := min(4*HopSize, n)
+		_ = eng.ProcessFloat32(in[:warmLen])
+		eng.inFill = HopSize
+		clear(eng.inBuf[:])
+		clear(eng.olaBuf[:])
 	}
 	// Run with 1-hop alignment: discard the first HopSize output samples (from pre-pad)
 	// and flush the final HopSize samples so output aligns 1:1 with input.

@@ -177,7 +177,8 @@ const (
 	adaptiveFloorPct    = 0.10
 	adaptiveSpeechPct   = 0.90
 	adaptiveMinSpeechDB = -58.0
-	adaptiveFloorMargin = 4.0
+	adaptiveFloorMargin = 6.0
+	adaptiveMinFrames   = 5 // >= 100 ms above floor so brief transients/clicks are not speech
 )
 
 func frameStatsPCM16(frame []byte) (rmsDB, peak float64) {
@@ -237,7 +238,13 @@ func estimateSpeechAndFloor(hpPCM []byte, rate int) (floorDB, speechDB, peakDBVa
 
 	levels := make([]float64, 0, nFrames)
 	peaks := make([]float64, 0, nFrames)
-	for off := 0; off+fb <= len(hpPCM); off += fb {
+	// Skip the initial 100 ms (5 frames) HPF settling transient on clips >= 400 ms
+	// so pure low-frequency rumble cannot spoof a speech onset.
+	startOff := 0
+	if nFrames >= 20 {
+		startOff = 5 * fb
+	}
+	for off := startOff; off+fb <= len(hpPCM); off += fb {
 		rms, pk := frameStatsPCM16(hpPCM[off : off+fb])
 		levels = append(levels, rms)
 		peaks = append(peaks, pk)
@@ -247,8 +254,9 @@ func estimateSpeechAndFloor(hpPCM []byte, rate int) (floorDB, speechDB, peakDBVa
 	slices.Sort(sortedLevels)
 	floorDB = percentileSorted(sortedLevels, adaptiveFloorPct)
 
-	// Frames clearly above the floor count as speech; soft whispers in quiet
-	// rooms only need +4 dB above floor (and > -58 dBFS) instead of +10 dB.
+	// Frames clearly above the floor count as speech; requiring +6 dB margin
+	// and >= 100 ms active frames avoids boosting stationary fan/vacuum noise
+	// while still rescuing quiet whispers (-44..-20 dBFS) and noisy whispers.
 	thresh := max(floorDB+adaptiveFloorMargin, adaptiveMinSpeechDB)
 	var speechPow float64
 	var speechPeaks []float64
@@ -259,22 +267,7 @@ func estimateSpeechAndFloor(hpPCM []byte, rate int) (floorDB, speechDB, peakDBVa
 		}
 	}
 
-	if len(speechPeaks) == 0 {
-		// Check if there is steady whisper-level speech whose 90th percentile
-		// sits above -55 dBFS with a very quiet floor (e.g. short clip filled
-		// entirely by whispered speech with no leading silence).
-		p90 := percentileSorted(sortedLevels, adaptiveSpeechPct)
-		if p90 > -55 && p90-floorDB >= 2.0 {
-			for i, lv := range levels {
-				if lv >= p90-6.0 && lv > adaptiveMinSpeechDB {
-					speechPow += math.Pow(10, lv/10)
-					speechPeaks = append(speechPeaks, peaks[i])
-				}
-			}
-		}
-	}
-
-	if len(speechPeaks) == 0 {
+	if len(speechPeaks) < adaptiveMinFrames {
 		return floorDB, minDB, minDB
 	}
 	slices.Sort(speechPeaks)
@@ -325,6 +318,15 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 	}
 
 	postFloorDB, speechDB, pkDB := estimateSpeechAndFloor(work, rate)
+	// When GTCRN ran on a noisy signal, cross-check the full w=1.0 VAD sidechain:
+	// if the denoised speech bus contains no real speech (< -52 dBFS), treat the
+	// clip as pure noise and apply 0 dB gain (never pump denoised cabin/fan noise).
+	if !denoiseBypassed && vadSidechain {
+		_, vadSpeechDB, _ := estimateSpeechAndFloor(vadBus, rate)
+		if vadSpeechDB <= -52.0 {
+			speechDB = minDB
+		}
+	}
 	// When GTCRN was active (including quiet/whispered speech in a noisy
 	// background), gate upward AGC using the POST-denoise floor AND cap gain so
 	// residual background noise never rises above NoisyFloorDB (-36 dBFS).
