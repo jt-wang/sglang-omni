@@ -43,6 +43,7 @@ public protocol CoreService: Sendable {
     func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult
     func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult
     func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult
+    func headMatch(_ request: HeadMatchRequest) async throws -> HeadMatchResult
 }
 
 public extension CoreService {
@@ -64,6 +65,10 @@ public extension CoreService {
 
     func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
         StreamCancelResult(closed: false)
+    }
+
+    func headMatch(_ request: HeadMatchRequest) async throws -> HeadMatchResult {
+        HeadMatchResult(matched: false)
     }
 }
 
@@ -120,6 +125,10 @@ public struct VoxtCore: CoreService {
 
     public func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
         try await call("speech.stream.cancel", request)
+    }
+
+    public func headMatch(_ request: HeadMatchRequest) async throws -> HeadMatchResult {
+        try await call("headmatch", request)
     }
 
     struct Empty: Encodable {}

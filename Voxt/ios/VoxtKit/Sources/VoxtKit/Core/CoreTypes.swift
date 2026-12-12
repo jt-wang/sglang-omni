@@ -325,3 +325,25 @@ public struct StreamCancelResult: Codable, Equatable, Sendable {
         self.closed = closed
     }
 }
+
+public struct HeadMatchRequest: Codable, Equatable, Sendable {
+    public var speculatedRaw: String
+    public var finalRaw: String
+    public var speculatedAnswer: String
+
+    public init(speculatedRaw: String, finalRaw: String, speculatedAnswer: String) {
+        self.speculatedRaw = speculatedRaw
+        self.finalRaw = finalRaw
+        self.speculatedAnswer = speculatedAnswer
+    }
+}
+
+public struct HeadMatchResult: Codable, Equatable, Sendable {
+    public var matched: Bool
+    public var text: String?
+
+    public init(matched: Bool, text: String? = nil) {
+        self.matched = matched
+        self.text = text
+    }
+}

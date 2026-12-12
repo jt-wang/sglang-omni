@@ -237,6 +237,12 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			return nil, err
 		}
 		return c.streamCancel(req), nil
+	case MethodHeadMatch:
+		var req HeadMatchRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return HeadMatch(req), nil
 	default:
 		return nil, &Error{Code: CodeMethod, Message: fmt.Sprintf("unknown method %q", method)}
 	}
