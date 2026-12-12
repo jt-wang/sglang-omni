@@ -23,7 +23,8 @@
 "Your recording is saved." = "录音已保存。";
 "Saved in History" = "已存入历史";
 "Undo" = "撤销";
-"Copy last result" = "复制上次结果";
+"Insert" = "插入";
+"Copy" = "复制";
 "Discard?" = "放弃？";
 "Wake Voxt" = "唤醒 Voxt";
 "Tap anywhere here to wake Voxt" = "点按此处唤醒 Voxt 说话";

@@ -390,11 +390,17 @@ public struct KeyboardView: View {
 
         case .speak:
             if let recovered = model.recoveryText {
-                VoxtKeyPill(K("Copy last result"), symbol: "doc.on.doc") {
-                    #if os(iOS)
-                    UIPasteboard.general.string = recovered
-                    #endif
-                    model.dismissRecovery()
+                HStack(spacing: 8) {
+                    VoxtKeyPill(K("Insert"), symbol: "text.insert") {
+                        VoxtHaptics.lightImpact()
+                        model.insertRecovery()
+                    }
+                    VoxtKeyPill(K("Copy"), symbol: "doc.on.doc") {
+                        #if os(iOS)
+                        UIPasteboard.general.string = recovered
+                        #endif
+                        model.dismissRecovery()
+                    }
                 }
             } else {
                 Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
@@ -463,7 +469,7 @@ public struct KeyboardView: View {
                         accessibilityLabel: K("Cancel")
                     ) {
                         VoxtHaptics.lightImpact()
-                        model.cancel()
+                        model.cancelProcessing()
                     }
                     .voxtGlassID("kb.cancel", in: stageNamespace)
 
@@ -474,7 +480,7 @@ public struct KeyboardView: View {
                         accessibilityLabel: K("Tap to cancel")
                     ) {
                         VoxtHaptics.lightImpact()
-                        model.cancel()
+                        model.cancelProcessing()
                     }
 
                     Color.clear

@@ -5,12 +5,17 @@ import VoxtBridge
 /// extension's UITextDocumentProxy).
 @MainActor
 public protocol TextInput: AnyObject {
+    var isReadyForInput: Bool { get }
     var documentIdentifier: UUID? { get }
     var documentContextBeforeInput: String? { get }
     var documentContextAfterInput: String? { get }
     var selectedText: String? { get }
     func insertText(_ text: String)
     func deleteBackward()
+}
+
+public extension TextInput {
+    var isReadyForInput: Bool { true }
 }
 
 /// The keyboard's side of the dictation: it asks the app (VoxtKit's
@@ -148,9 +153,12 @@ public final class KeyboardModel: ObservableObject {
     private var awaitingStop: Int?
     private var observation: DarwinObservation?
     private var polling: Task<Void, Never>?
+    var insertionVerifyDelay: Duration = .milliseconds(120)
+    private var verifyInsertionTask: Task<Void, Never>?
     /// Between appear and disappear: a notification that comes later
     /// types nothing.
     private var onScreen = false
+    private var pendingReturnCheck = false
     /// Document identifier where the current or most recent dictation started,
     /// so returning to the same field after a brief dismiss auto-inserts at the caret.
     private var recordingDocumentID: UUID?
@@ -170,6 +178,7 @@ public final class KeyboardModel: ObservableObject {
 
     deinit {
         polling?.cancel()
+        verifyInsertionTask?.cancel()
     }
 
     /// The keyboard is on screen: follows the app's state, re-attaches to any
@@ -186,23 +195,31 @@ public final class KeyboardModel: ObservableObject {
                     choice = state.feature
                     if startedAt == nil { startedAt = now }
                 }
-            } else if state.resultID > lastTyped && !state.result.isEmpty {
-                let sameField = recordingDocumentID != nil && input.documentIdentifier == recordingDocumentID
-                if sameField {
-                    // Let refresh() insert the answer at the caret immediately.
+            } else if pendingReturnCheck && state.resultID > lastTyped && !state.result.isEmpty {
+                if !input.isReadyForInput {
+                    // Wait for viewDidAppear / live textDocumentProxy before consuming.
                 } else {
-                    if recordingDocumentID != nil || awaitingStop != nil {
-                        recoveryText = state.result
+                    pendingReturnCheck = false
+                    let sameField = recordingDocumentID != nil && input.documentIdentifier == recordingDocumentID
+                    if sameField {
+                        // Let refresh() insert the answer at the caret immediately.
+                    } else {
+                        if recordingDocumentID != nil || awaitingStop != nil {
+                            recoveryText = state.result
+                        }
+                        lastTyped = max(lastTyped, state.resultID)
+                        try? channel?.acknowledge(state.resultID)
+                        recordingDocumentID = nil
                     }
-                    lastTyped = max(lastTyped, state.resultID)
-                    try? channel?.acknowledge(state.resultID)
-                    recordingDocumentID = nil
                 }
-            } else if state.resultID > lastTyped {
+            } else if pendingReturnCheck && state.resultID > lastTyped {
+                pendingReturnCheck = false
                 lastTyped = max(lastTyped, state.resultID)
                 if !state.result.isEmpty {
                     try? channel?.acknowledge(state.resultID)
                 }
+            } else if input.isReadyForInput {
+                pendingReturnCheck = false
             }
             if !alive || state.phase != .processing {
                 awaitingStop = nil
@@ -230,9 +247,12 @@ public final class KeyboardModel: ObservableObject {
     /// screen-lock background recording), so returning to the keyboard resumes seamlessly.
     public func disappear() {
         onScreen = false
+        pendingReturnCheck = true
         observation = nil
         polling?.cancel()
         polling = nil
+        verifyInsertionTask?.cancel()
+        verifyInsertionTask = nil
         insertion = nil
         if stage == .choosing {
             // Finger lifted or keyboard closed while choosing: keep listening in host.
@@ -331,6 +351,13 @@ public final class KeyboardModel: ObservableObject {
         recoveryText = nil
     }
 
+    /// Inserts the recovered transcript at the current caret and clears the banner.
+    public func insertRecovery() {
+        guard let text = recoveryText, !text.isEmpty, input.isReadyForInput else { return }
+        recoveryText = nil
+        insert(text, at: Field(input), allowRetryAndRecovery: false)
+    }
+
     /// Asks the app to run the saved take again.
     public func retry() {
         guard let take = saved else { return }
@@ -385,11 +412,15 @@ public final class KeyboardModel: ObservableObject {
     }
 
     public func type(_ text: String) {
+        verifyInsertionTask?.cancel()
+        verifyInsertionTask = nil
         insertion = nil
         input.insertText(text)
     }
 
     public func deleteBackward() {
+        verifyInsertionTask?.cancel()
+        verifyInsertionTask = nil
         insertion = nil
         input.deleteBackward()
     }
@@ -413,13 +444,44 @@ public final class KeyboardModel: ObservableObject {
         if let replaced = insertion.replaced { input.insertText(replaced) }
     }
 
-    private func insert(_ text: String, at now: Field) {
+    private func insert(_ text: String, at now: Field, allowRetryAndRecovery: Bool = true) {
+        verifyInsertionTask?.cancel()
+        verifyInsertionTask = nil
         input.insertText(text)
         let post = Field(input)
         if post.id == now.id, Self.answerAtCaret(readBack: post.before, answer: text), post.selected?.isEmpty != false {
             insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: post)
-        } else {
-            insertion = nil
+            return
+        }
+        insertion = nil
+        guard allowRetryAndRecovery,
+              now.before != nil, post.before != nil,
+              post == now,
+              !Self.answerAtCaret(readBack: post.before, answer: text) else {
+            return
+        }
+        let delay = insertionVerifyDelay
+        verifyInsertionTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            let settled = Field(self.input)
+            if settled.id == now.id, Self.answerAtCaret(readBack: settled.before, answer: text), settled.selected?.isEmpty != false {
+                self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: settled)
+                return
+            }
+            if settled == now, self.onScreen, self.input.isReadyForInput {
+                self.input.insertText(text)
+                let retried = Field(self.input)
+                if retried.id == now.id, Self.answerAtCaret(readBack: retried.before, answer: text), retried.selected?.isEmpty != false {
+                    self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: retried)
+                    return
+                }
+                if retried == now {
+                    self.recoveryText = text
+                }
+            } else if settled == now {
+                self.recoveryText = text
+            }
         }
     }
 
@@ -486,15 +548,19 @@ public final class KeyboardModel: ObservableObject {
             lastTyped = state.resultID // the app's state started over
         }
         if state.resultID > lastTyped {
-            lastTyped = state.resultID
-            if !state.result.isEmpty {
-                let field = Field(input)
-                insert(state.result, at: field)
-                try? channel.acknowledge(state.resultID)
+            if !state.result.isEmpty && !input.isReadyForInput {
+                // Defer consumption until textDocumentProxy is attached (e.g. viewDidAppear).
+            } else {
+                lastTyped = state.resultID
+                if !state.result.isEmpty {
+                    let field = Field(input)
+                    insert(state.result, at: field)
+                    try? channel.acknowledge(state.resultID)
+                }
+                recordingDocumentID = nil
+                recoveryText = nil
+                note = state.message
             }
-            recordingDocumentID = nil
-            recoveryText = nil
-            note = state.message
         }
         guard state.isAlive(at: now) else {
             if saved != nil { saved = nil }
