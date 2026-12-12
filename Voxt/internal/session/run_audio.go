@@ -417,11 +417,16 @@ func (r *run) prepare(pcm []byte) ([]byte, bool) {
 	p, vadOn := r.vadParams()
 	dp, dspOn := r.dspParams()
 	upload := pcm
+	vadAudio := pcm
 	var an vad.Analysis
 	switch {
 	case dspOn:
 		f := dsp.ProcessFile(pcm, asr.SampleRate, dp, p)
 		upload, an = f.PCM, f.Analysis
+		vadAudio = f.VADPCM
+		if len(vadAudio) == 0 {
+			vadAudio = upload
+		}
 		r.noteDSP(f.Report)
 	case vadOn:
 		an = vad.Analyze(pcm, asr.SampleRate, p)
@@ -429,10 +434,11 @@ func (r *run) prepare(pcm []byte) ([]byte, bool) {
 	if !vadOn {
 		return upload, true
 	}
-	// Run neural VAD on the processed audio (high-pass filtered + leveled when
-	// DSP is on) so 50–100 Hz rumble does not fool Silero and quiet voices are
-	// lifted before speech-probability scoring.
-	if m, ok := r.modelAnalysis(upload, an); ok {
+	// Run neural VAD on the Split-Bus VAD audio (full-denoise sidechain in
+	// noisy environments, or high-pass + leveled audio in quiet/whisper rooms)
+	// so heavy cabin/cafe noise does not fool Silero while ASR keeps the
+	// conservative Observation Addition wet/dry blend.
+	if m, ok := r.modelAnalysis(vadAudio, an); ok {
 		an = m
 	}
 	if !an.Speech {
@@ -452,6 +458,9 @@ func (r *run) noteDSP(rep dsp.Report) {
 	var stages []string
 	if rep.HighPass {
 		stages = append(stages, "highpass")
+	}
+	if rep.Denoise {
+		stages = append(stages, "denoise")
 	}
 	if rep.Level {
 		stages = append(stages, "level")
