@@ -22,6 +22,7 @@ const (
 	MethodTestProvider  = "provider.test"
 	MethodTestSpeech    = "speech.test"
 	MethodTranscribe    = "speech.transcribe"
+	MethodAudioClean    = "audio.clean"
 )
 
 // Error is a failed call's error: a message for the user's log and a
@@ -234,6 +235,12 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			return nil, err
 		}
 		return c.streamCancel(req), nil
+	case MethodAudioClean:
+		var req AudioCleanRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return CleanAudio(req)
 	default:
 		return nil, &Error{Code: CodeMethod, Message: fmt.Sprintf("unknown method %q", method)}
 	}
