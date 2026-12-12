@@ -335,6 +335,8 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
     private var waiters: [CheckedContinuation<String, Error>] = []
     private var samplesInSegment = 0
     private var cancelled = false
+    private var endingSegment = false
+    private var settleGate = EndOfSpeechSettleGate(delay: .milliseconds(650))
     private var onPartial: (@Sendable (String) -> Void)?
 
     var latestPartial: String {
@@ -443,6 +445,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
     func cancel() async {
         let (req, task, pending): (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?, [CheckedContinuation<String, Error>]) = lock.withLock {
             cancelled = true
+            endingSegment = false
             let r = currentRequest
             let t = currentTask
             let w = waiters
@@ -452,6 +455,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
             currentDone = true
             return (r, t, w)
         }
+        settleGate.cancel()
         req?.endAudio()
         task?.cancel()
         for waiter in pending {
@@ -472,6 +476,8 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         currentFinal = nil
         currentError = nil
         currentDone = false
+        endingSegment = false
+        settleGate.reset()
         samplesInSegment = 0
 
         let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
@@ -485,6 +491,8 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         let outcome: Result<String, Error>?
         var partialSnapshot: String?
         var partialCallback: (@Sendable (String) -> Void)?
+        var shouldArmSettle = false
+        var shouldCancelSettle = false
         lock.lock()
         if let result {
             let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -501,15 +509,22 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
             if result.isFinal {
                 currentFinal = text
                 currentDone = true
+                endingSegment = false
+                shouldCancelSettle = true
                 pending = waiters
                 waiters = []
                 outcome = text.isEmpty ? .failure(SpeechError.noSpeech) : .success(text)
             } else {
+                if endingSegment && !currentPartial.isEmpty {
+                    shouldArmSettle = true
+                }
                 pending = []
                 outcome = nil
             }
         } else if let error {
             currentDone = true
+            endingSegment = false
+            shouldCancelSettle = true
             pending = waiters
             waiters = []
             // Propagate errors instead of returning partial text as success so
@@ -521,6 +536,8 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
             outcome = .failure(mapped)
         } else {
             currentDone = true
+            endingSegment = false
+            shouldCancelSettle = true
             pending = waiters
             waiters = []
             currentError = SpeechError.noSpeech
@@ -528,8 +545,14 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         }
         lock.unlock()
 
+        if shouldCancelSettle {
+            settleGate.cancel()
+        }
         if let partialSnapshot, let partialCallback {
             partialCallback(partialSnapshot)
+        }
+        if shouldArmSettle {
+            settleGate.recordPartial { [weak self] in self?.resolveOnSettledPartial() }
         }
         if let outcome {
             for waiter in pending {
@@ -538,13 +561,38 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         }
     }
 
+    private func resolveOnSettledPartial() {
+        let (task, pending, outcome): (SFSpeechRecognitionTask?, [CheckedContinuation<String, Error>], Result<String, Error>?) = lock.withLock {
+            guard endingSegment, !currentDone, !cancelled, !currentPartial.isEmpty else {
+                return (nil, [], nil)
+            }
+            currentDone = true
+            endingSegment = false
+            let t = currentTask
+            let w = waiters
+            waiters = []
+            currentFinal = currentPartial
+            return (t, w, .success(currentPartial))
+        }
+        guard let outcome else { return }
+        task?.cancel()
+        for waiter in pending {
+            waiter.resume(with: outcome)
+        }
+    }
+
     private func finishCurrentSegment(timeout: Duration) async throws -> String {
-        let (req, hasSamples): (SFSpeechAudioBufferRecognitionRequest?, Bool) = lock.withLock {
-            (currentRequest, samplesInSegment > 0)
+        let (req, hasSamples, hasPartial): (SFSpeechAudioBufferRecognitionRequest?, Bool, Bool) = lock.withLock {
+            endingSegment = true
+            return (currentRequest, samplesInSegment > 0, !currentPartial.isEmpty)
         }
         req?.endAudio()
         guard hasSamples else {
+            lock.withLock { endingSegment = false }
             return ""
+        }
+        settleGate.beginFinishing(hasPartial: hasPartial) { [weak self] in
+            self?.resolveOnSettledPartial()
         }
 
         let timeoutTask = Task { [weak self] in
@@ -581,12 +629,14 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
             let w = waiters
             waiters = []
             currentDone = true
+            endingSegment = false
             // Return an error on timeout instead of accepting a truncated partial,
             // so VoiceSession transcribes the full saved recording via batch fallback.
             let timeoutError = SpeechError.unavailable(localeID)
             currentError = timeoutError
             return (t, w, .failure(timeoutError))
         }
+        settleGate.cancel()
         task?.cancel()
         for waiter in pending {
             waiter.resume(with: outcome)
@@ -617,7 +667,8 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     }
 
     public func transcribe(_ input: SpeechInput) async throws -> String {
-        let url = try input.recording.write(to: scratch)
+        let trimmedRecording = AudioTrimmer.trimSilence(input.recording)
+        let url = try trimmedRecording.write(to: scratch)
         defer { try? FileManager.default.removeItem(at: url) }
         let result = try await core.transcribe(SpeechRequest(
             path: url.path,

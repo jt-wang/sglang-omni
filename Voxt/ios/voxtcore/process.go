@@ -29,6 +29,43 @@ var (
 // write timeout).
 const LLMTimeout = 60 * time.Second
 
+// ShortThinkingOffUnder disables optional reasoning tokens for short Transcribe
+// cleanups on known providers that support ThinkOff, without touching custom
+// endpoints or explicit reasoning models.
+const ShortThinkingOffUnder = 300
+
+func shortTranscribeThinking(p Provider, inputRunes int) *llm.Thinking {
+	if inputRunes <= 0 || inputRunes >= ShortThinkingOffUnder {
+		return nil
+	}
+	preset := strings.ToLower(strings.TrimSpace(p.Preset))
+	if preset == "" || preset == "custom" {
+		return nil
+	}
+	model := strings.ToLower(strings.TrimSpace(p.Model))
+	if isExplicitThinkingModel(model) {
+		return nil
+	}
+	return &llm.Thinking{Mode: llm.ThinkOff}
+}
+
+func isExplicitThinkingModel(model string) bool {
+	if model == "" {
+		return false
+	}
+	for _, token := range []string{"reasoner", "thinking", "qwq"} {
+		if strings.Contains(model, token) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"o1", "o3", "o4"} {
+		if model == prefix || strings.HasPrefix(model, prefix+"-") {
+			return true
+		}
+	}
+	return false
+}
+
 // answerSchema is Rewrite's JSON answer (internal/session's).
 var answerSchema = func() *llm.Schema {
 	s := llm.Object(map[string]*llm.Schema{"title": llm.String(), "content": llm.String()}, "title", "content")
@@ -136,10 +173,12 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	}
 	res := ProcessResult{Profile: parts[0].Profile()}
 	answers := make([]string, 0, len(parts))
+	inputRunes := utf8.RuneCountInString(text)
+	thinking := shortTranscribeThinking(req.Provider, inputRunes)
 	for i, p := range parts {
 		out := appendRules(p.Output, req.Feature.Prompt)
 		resp, err := backend.Chat(ctx, llm.Request{
-			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: utf8.RuneCountInString(text),
+			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: inputRunes, Thinking: thinking,
 		})
 		if ctx.Err() != nil {
 			return ProcessResult{}, ctx.Err()
