@@ -347,6 +347,9 @@ public struct AudioCleanReport: Codable, Equatable, Sendable {
     public var maxUpGainDB: Double
     public var limited: Int
     public var clipped: Int
+    public var denoiseWetMix: Double?
+    public var denoiseBypassed: Bool?
+    public var vadSidechain: Bool?
 
     public init(
         highPassHz: Double = 95,
@@ -356,7 +359,10 @@ public struct AudioCleanReport: Codable, Equatable, Sendable {
         gainDB: Double = 0,
         maxUpGainDB: Double = 0,
         limited: Int = 0,
-        clipped: Int = 0
+        clipped: Int = 0,
+        denoiseWetMix: Double? = nil,
+        denoiseBypassed: Bool? = nil,
+        vadSidechain: Bool? = nil
     ) {
         self.highPassHz = highPassHz
         self.floorDB = floorDB
@@ -366,6 +372,9 @@ public struct AudioCleanReport: Codable, Equatable, Sendable {
         self.maxUpGainDB = maxUpGainDB
         self.limited = limited
         self.clipped = clipped
+        self.denoiseWetMix = denoiseWetMix
+        self.denoiseBypassed = denoiseBypassed
+        self.vadSidechain = vadSidechain
     }
 }
 

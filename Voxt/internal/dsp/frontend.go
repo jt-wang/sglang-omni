@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"math"
 	"slices"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp/gtcrn"
 )
 
 // AdaptiveParams configures the noise-floor-adaptive audio front-end shared by
@@ -37,25 +39,41 @@ type AdaptiveParams struct {
 	FloorWindowMS int
 	// RiseMS, FallMS, ReleaseMS control streaming gain smoothing and limiter release.
 	RiseMS, FallMS, ReleaseMS int
+	// DenoiseOff disables the embedded neural denoiser (for A/B ablation tests;
+	// default false = automatic SNR-gated denoising).
+	DenoiseOff bool
+	// DenoiseMaxWet caps the Observation Addition neural wet mix for ASR audio
+	// in noisy environments (default 0.50).
+	DenoiseMaxWet float64
+	// DenoiseBypassFloorDB is the ambient floor at or below which neural
+	// denoising is skipped completely (default -45 dBFS, whisper-safe).
+	DenoiseBypassFloorDB float64
+	// DenoiseFullFloorDB is the ambient floor at or above which neural wet mix
+	// reaches DenoiseMaxWet (default -25 dBFS).
+	DenoiseFullFloorDB float64
 }
 
 // AdaptiveDefaults returns tuned defaults for both everyday noisy environments
 // and quiet/whispered mobile speech without requiring any manual user switch.
 func AdaptiveDefaults() AdaptiveParams {
+	g := gtcrn.DefaultAdaptiveConfig()
 	return AdaptiveParams{
-		HighPassHz:    95,
-		TargetDB:      -20,
-		MaxGainDB:     18,
-		QuietFloorDB:  -45,
-		NoisyFloorDB:  -36,
-		LoudDB:        -12,
-		MaxCutDB:      6,
-		CeilingDB:     -3,
-		LimitDB:       6,
-		FloorWindowMS: 1500,
-		RiseMS:        250,
-		FallMS:        80,
-		ReleaseMS:     50,
+		HighPassHz:           95,
+		TargetDB:             -20,
+		MaxGainDB:            18,
+		QuietFloorDB:         -45,
+		NoisyFloorDB:         -36,
+		LoudDB:               -12,
+		MaxCutDB:             6,
+		CeilingDB:            -3,
+		LimitDB:              6,
+		FloorWindowMS:        1500,
+		RiseMS:               250,
+		FallMS:               80,
+		ReleaseMS:            50,
+		DenoiseMaxWet:        g.MaxWet,
+		DenoiseBypassFloorDB: g.BypassFloorDB,
+		DenoiseFullFloorDB:   g.FullNoiseFloorDB,
 	}
 }
 
@@ -94,6 +112,12 @@ func (p AdaptiveParams) Resolved() AdaptiveParams {
 	ms(&p.RiseMS, d.RiseMS)
 	ms(&p.FallMS, d.FallMS)
 	ms(&p.ReleaseMS, d.ReleaseMS)
+	pos(&p.DenoiseMaxWet, d.DenoiseMaxWet, 1.0)
+	neg(&p.DenoiseBypassFloorDB, d.DenoiseBypassFloorDB)
+	neg(&p.DenoiseFullFloorDB, d.DenoiseFullFloorDB)
+	if p.DenoiseFullFloorDB <= p.DenoiseBypassFloorDB {
+		p.DenoiseFullFloorDB = min(p.DenoiseBypassFloorDB+20, -10)
+	}
 	return p
 }
 
@@ -135,14 +159,17 @@ func (p AdaptiveParams) GainFor(speechDB, floorDB, peakDB float64) float64 {
 
 // AdaptiveReport summarizes what AdaptiveFrontEnd measured and applied.
 type AdaptiveReport struct {
-	HighPassHz  float64 `json:"highPassHz"`
-	FloorDB     float64 `json:"floorDB"`
-	SpeechDB    float64 `json:"speechDB"`
-	PeakDB      float64 `json:"peakDB"`
-	GainDB      float64 `json:"gainDB"`
-	MaxUpGainDB float64 `json:"maxUpGainDB"`
-	Limited     int     `json:"limited"`
-	Clipped     int     `json:"clipped"`
+	HighPassHz      float64 `json:"highPassHz"`
+	FloorDB         float64 `json:"floorDB"`
+	SpeechDB        float64 `json:"speechDB"`
+	PeakDB          float64 `json:"peakDB"`
+	GainDB          float64 `json:"gainDB"`
+	MaxUpGainDB     float64 `json:"maxUpGainDB"`
+	Limited         int     `json:"limited"`
+	Clipped         int     `json:"clipped"`
+	DenoiseWetMix   float64 `json:"denoiseWetMix"`
+	DenoiseBypassed bool    `json:"denoiseBypassed"`
+	VADSidechain    bool    `json:"vadSidechain"`
 }
 
 const (
@@ -256,9 +283,18 @@ func estimateSpeechAndFloor(hpPCM []byte, rate int) (floorDB, speechDB, peakDBVa
 	return floorDB, speechDB, peakDBVal
 }
 
-// ProcessAdaptiveFile applies the full noise-floor-adaptive front-end to a
-// whole PCM16 mono recording without mutating pcm.
+// ProcessAdaptiveFile applies the full noise-floor-adaptive front-end (95 Hz
+// HPF -> automatic SNR-gated GTCRN Observation Addition -> quiet/whisper soft
+// AGC -> peak limiter) to a whole PCM16 mono recording without mutating pcm.
 func ProcessAdaptiveFile(pcm []byte, rate int, p AdaptiveParams) ([]byte, AdaptiveReport) {
+	asrPCM, _, rep := ProcessAdaptiveSplitFile(pcm, rate, p)
+	return asrPCM, rep
+}
+
+// ProcessAdaptiveSplitFile runs the shared adaptive front-end and returns both
+// the ASR bus (Observation Addition wet/dry blend) and the VAD sidechain bus
+// (full w=1.0 GTCRN when noisy, or the leveled signal when quiet/whispered).
+func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, vadPCM []byte, rep AdaptiveReport) {
 	if rate <= 0 {
 		rate = DefaultRate
 	}
@@ -266,29 +302,76 @@ func ProcessAdaptiveFile(pcm []byte, rate int, p AdaptiveParams) ([]byte, Adapti
 	hp := NewHighPass(rate, p.HighPassHz)
 	filtered := hp.Process(pcm)
 
-	floorDB, speechDB, pkDB := estimateSpeechAndFloor(filtered, rate)
-	maxUp := p.MaxUpGainForFloor(floorDB)
-	gainDB := p.GainFor(speechDB, floorDB, pkDB)
+	preFloorDB, _, _ := estimateSpeechAndFloor(filtered, rate)
 
-	rep := AdaptiveReport{
-		HighPassHz:  p.HighPassHz,
-		FloorDB:     floorDB,
-		SpeechDB:    speechDB,
-		PeakDB:      pkDB,
-		GainDB:      gainDB,
-		MaxUpGainDB: maxUp,
-		Clipped:     hp.Clipped,
+	work := filtered
+	vadBus := filtered
+	denoiseBypassed := true
+	denoiseWet := 0.0
+	vadSidechain := false
+	if !p.DenoiseOff && rate == gtcrn.SampleRate {
+		cfg := gtcrn.AdaptiveConfig{
+			BypassFloorDB:    p.DenoiseBypassFloorDB,
+			FullNoiseFloorDB: p.DenoiseFullFloorDB,
+			MaxWet:           p.DenoiseMaxWet,
+		}
+		if aOut, vOut, drep, err := gtcrn.ProcessSplitPCM16(filtered, cfg); err == nil {
+			work = aOut
+			vadBus = vOut
+			denoiseWet = drep.WetMix
+			denoiseBypassed = drep.Bypassed
+			vadSidechain = drep.VADSidechain
+		}
+	}
+
+	postFloorDB, speechDB, pkDB := estimateSpeechAndFloor(work, rate)
+	// When GTCRN was active (including quiet/whispered speech in a noisy
+	// background), gate upward AGC using the POST-denoise floor AND cap gain so
+	// residual background noise never rises above NoisyFloorDB (-36 dBFS).
+	// That rescues whispers in noisy cabins/offices after denoising while still
+	// preventing noise pumping in loud cabins.
+	gateFloorDB := postFloorDB
+	if denoiseBypassed {
+		gateFloorDB = max(preFloorDB, postFloorDB)
+	}
+	maxUp := p.MaxUpGainForFloor(gateFloorDB)
+	if !denoiseBypassed {
+		// Residual noise ceiling: never lift denoised floor above NoisyFloorDB - 2 dB (-38 dBFS).
+		maxUp = min(maxUp, max(0, (p.NoisyFloorDB-2.0)-postFloorDB))
+	}
+	gainDB := p.GainFor(speechDB, gateFloorDB, pkDB)
+	if gainDB > maxUp {
+		gainDB = maxUp
+		if math.Abs(gainDB) < minGainDB {
+			gainDB = 0
+		}
+	}
+
+	rep = AdaptiveReport{
+		HighPassHz:      p.HighPassHz,
+		FloorDB:         postFloorDB,
+		SpeechDB:        speechDB,
+		PeakDB:          pkDB,
+		GainDB:          gainDB,
+		MaxUpGainDB:     maxUp,
+		Clipped:         hp.Clipped,
+		DenoiseWetMix:   denoiseWet,
+		DenoiseBypassed: denoiseBypassed,
+		VADSidechain:    vadSidechain,
 	}
 
 	g := dbToGain(gainDB)
 	lim := newLimiter(rate, p.CeilingDB, p.ReleaseMS)
-	n := len(filtered) / 2
+	n := len(work) / 2
 	out := make([]byte, n*2)
 	for i := range n {
-		put(out, i, lim.do(sample(filtered, i)*g))
+		put(out, i, lim.do(sample(work, i)*g))
 	}
 	rep.Limited = lim.n
-	return out, rep
+	if !vadSidechain {
+		vadBus = out
+	}
+	return out, vadBus, rep
 }
 
 // AdaptiveFrontEnd is the streaming counterpart of ProcessAdaptiveFile for

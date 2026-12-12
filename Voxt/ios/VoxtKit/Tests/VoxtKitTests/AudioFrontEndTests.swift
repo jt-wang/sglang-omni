@@ -47,11 +47,46 @@ struct AudioFrontEndTests {
 
         #expect(decoded.count == samples.count)
         #expect(res.report.gainDB >= 10.0)
+        #expect(res.report.denoiseBypassed == true)
+        #expect((res.report.denoiseWetMix ?? 0) == 0)
 
         // Lead 0.2..0.9 s rumble should be strongly attenuated by 95 Hz 4th-order HPF.
         let leadIn = rmsDB(Array(samples[(rate / 5)..<(rate * 9 / 10)]))
         let leadOut = rmsDB(Array(decoded[(rate / 5)..<(rate * 9 / 10)]))
         #expect(leadOut < leadIn - 10.0)
+    }
+
+    @Test func realGoCoreAudioCleanEngagesGTCRNOnNoisyCabinWithoutPumping() async throws {
+        let rate = Recording.sampleRate
+        let total = rate * 2
+        let noiseAmp = Float(pow(10.0, -22.0 / 20.0) * sqrt(3.0))
+        let toneAmp = Float(pow(10.0, -18.0 / 20.0) * sqrt(2.0))
+        var state: UInt64 = 0x1234_5678_9abc_def0
+        let samples: [Float] = (0..<total).map { i in
+            state ^= state >> 12
+            state ^= state << 25
+            state ^= state >> 27
+            let u = Double(state &* 2685821657736338717) / Double(UInt64.max)
+            let w = Float(u * 2.0 - 1.0)
+            let t = Double(i) / Double(rate)
+            var v = noiseAmp * w + 0.5 * noiseAmp * Float(sin(2.0 * .pi * 90.0 * t))
+            if i >= rate {
+                v += toneAmp * Float(sin(2.0 * .pi * 440.0 * t))
+            }
+            return max(-1.0, min(1.0, v))
+        }
+        let pcm = WAV.encodePCM16(samples[...])
+        let core = VoxtCore()
+        let res = try await core.cleanAudio(AudioCleanRequest(pcmBase64: pcm.base64EncodedString(), sampleRate: rate))
+        let decoded = WAV.decodePCM16(try #require(Data(base64Encoded: res.pcmBase64)))
+
+        #expect(decoded.count == samples.count)
+        #expect(res.report.denoiseBypassed == false)
+        #expect((res.report.denoiseWetMix ?? 0) > 0.1)
+        #expect(res.report.gainDB == 0.0)
+        let leadIn = rmsDB(Array(samples[(rate / 5)..<(rate * 9 / 10)]))
+        let leadOut = rmsDB(Array(decoded[(rate / 5)..<(rate * 9 / 10)]))
+        #expect(leadOut < leadIn - 4.0)
     }
 
     private func rmsDB(_ xs: [Float]) -> Double {
