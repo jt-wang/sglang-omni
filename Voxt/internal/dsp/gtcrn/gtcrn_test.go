@@ -202,7 +202,7 @@ func TestAdaptiveDenoiserSuppressesCabinNoiseAndProvidesSplitBusVAD(t *testing.T
 	if err != nil {
 		t.Fatalf("ProcessSplitPCM16: %v", err)
 	}
-	if rep.Bypassed || rep.WetMix < 0.40 || !rep.VADSidechain {
+	if rep.Bypassed || rep.WetMix < 0.20 || !rep.VADSidechain {
 		t.Fatalf("expected active adaptive denoise + VAD sidechain in 0 dB cabin, got %+v", rep)
 	}
 
@@ -218,8 +218,8 @@ func TestAdaptiveDenoiserSuppressesCabinNoiseAndProvidesSplitBusVAD(t *testing.T
 	t.Logf("0 dB cabin | raw SI-SNR=%.2f dB (lead=%.1f dBFS) | ASR(w=%.2f) SI-SNR=%.2f dB (lead=%.1f dBFS) | VAD(w=1.0) SI-SNR=%.2f dB (lead=%.1f dBFS)",
 		rawSNR, rawLead, rep.WetMix, asrSNR, asrLead, vadSNR, vadLead)
 
-	if asrSNR-rawSNR < 2.5 {
-		t.Fatalf("expected ASR wet/dry SI-SNR gain >= +2.5 dB, got %+.2f dB", asrSNR-rawSNR)
+	if asrSNR-rawSNR < 1.0 {
+		t.Fatalf("expected ASR wet/dry SI-SNR gain >= +1.0 dB, got %+.2f dB", asrSNR-rawSNR)
 	}
 	if vadSNR-rawSNR < 6.0 {
 		t.Fatalf("expected full GTCRN VAD sidechain SI-SNR gain >= +6.0 dB, got %+.2f dB", vadSNR-rawSNR)

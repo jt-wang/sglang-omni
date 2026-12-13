@@ -244,6 +244,7 @@ public final class DictationChannel: @unchecked Sendable {
     private let trackedInsertionURL: URL
     private let learnedTermsURL: URL
     private let knownTermsURL: URL
+    private let correctionHistoryURL: URL
 
     public init(directory: URL, name: String) {
         self.directory = directory
@@ -258,6 +259,7 @@ public final class DictationChannel: @unchecked Sendable {
         trackedInsertionURL = directory.appendingPathComponent("tracked_insertion.json")
         learnedTermsURL = directory.appendingPathComponent("learned_terms.json")
         knownTermsURL = directory.appendingPathComponent("known_terms.json")
+        correctionHistoryURL = directory.appendingPathComponent("correction_history.json")
     }
 
     private struct ResultAck: Codable {
@@ -433,6 +435,49 @@ public final class DictationChannel: @unchecked Sendable {
     /// Reads the app's known dictionary terms/aliases.
     public func knownTerms() -> [KnownDictionaryTerm] {
         read([KnownDictionaryTerm].self, from: knownTermsURL) ?? []
+    }
+
+    /// Returns how many times an ordinary term was previously corrected within the repeat window.
+    public func correctionCount(for normalizedTerm: String, now: Date = Date()) -> Int {
+        let key = normalizedTerm.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return 0 }
+        let entries = read([CorrectionHistoryEntry].self, from: correctionHistoryURL) ?? []
+        guard let hit = entries.first(where: { $0.normalizedTerm == key }),
+              now.timeIntervalSince(hit.lastSeenAt) <= DictionaryLearner.repeatWindowSeconds else {
+            return 0
+        }
+        return hit.count
+    }
+
+    /// Increments the silent repeat-correction counter for an ordinary term (Tier 3 memory).
+    public func recordDeferredCorrection(term: String, now: Date = Date()) {
+        let key = term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return }
+        var entries = (read([CorrectionHistoryEntry].self, from: correctionHistoryURL) ?? [])
+            .filter { now.timeIntervalSince($0.lastSeenAt) <= DictionaryLearner.repeatWindowSeconds }
+        if let idx = entries.firstIndex(where: { $0.normalizedTerm == key }) {
+            entries[idx].count += 1
+            entries[idx].lastSeenAt = now
+        } else {
+            entries.append(CorrectionHistoryEntry(normalizedTerm: key, count: 1, lastSeenAt: now))
+        }
+        if entries.count > 100 {
+            entries.sort { $0.lastSeenAt > $1.lastSeenAt }
+            entries = Array(entries.prefix(100))
+        }
+        try? write(entries, to: correctionHistoryURL)
+    }
+
+    /// Clears a term's deferred counter once the user adds or dismisses it.
+    public func clearDeferredCorrection(term: String) {
+        let key = term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return }
+        var entries = read([CorrectionHistoryEntry].self, from: correctionHistoryURL) ?? []
+        let before = entries.count
+        entries.removeAll { $0.normalizedTerm == key }
+        if entries.count != before {
+            try? write(entries, to: correctionHistoryURL)
+        }
     }
 
     /// Calls handler, on the main queue, whenever the other side posts

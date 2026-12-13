@@ -148,7 +148,12 @@ func (f *AdaptiveFrontEnd) Process(chunk []byte) []byte {
 		}
 		if !f.p.DenoiseOff && f.rate == gtcrn.SampleRate {
 			effectiveSNR := preSNR
-			if preP90 <= -55 {
+			// Wait for a stabilized window (>=400 ms) AND real speech activity above
+			// the ambient floor before evaluating relative SNR so clean indoor rooms
+			// never falsely engage GTCRN during lead-in silence or initial word onset.
+			speechDetected := len(f.preLevels) >= 20 &&
+				(f.rep.PreSpeechDB > minDB || preP90 >= max(preFloor+adaptiveFloorMargin, adaptiveMinSpeechDB))
+			if !speechDetected || preP90 <= -55 {
 				effectiveSNR = f.gtcrnCfg.BypassSNRDB
 			}
 			wet, trig := f.gtcrnCfg.WetAndTrigger(preFloor, effectiveSNR)

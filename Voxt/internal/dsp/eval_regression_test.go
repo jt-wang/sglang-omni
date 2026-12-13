@@ -384,16 +384,16 @@ func TestAudioFrontEndAcousticRegression(t *testing.T) {
 	if cabin0.gainDB/n > 0.01 {
 		t.Errorf("cabin_0dB must never pump noise (gain=%.2f dB)", cabin0.gainDB/n)
 	}
-	if (cabin0.gtcrnSISNR-cabin0.hpfSISNR)/n < 2.0 {
-		t.Errorf("cabin_0dB GTCRN ASR SI-SNR gain over HPF=%.2f dB, want >= +2.0 dB", (cabin0.gtcrnSISNR-cabin0.hpfSISNR)/n)
+	if (cabin0.gtcrnSISNR-cabin0.hpfSISNR)/n < 1.0 {
+		t.Errorf("cabin_0dB GTCRN ASR SI-SNR gain over HPF=%.2f dB, want >= +1.0 dB", (cabin0.gtcrnSISNR-cabin0.hpfSISNR)/n)
 	}
 	if (cabin0.vadLeadDB-cabin0.rawLeadDB)/n > -18.0 {
 		t.Errorf("cabin_0dB VAD sidechain lead attenuation=%.2f dB, want <= -18 dB", (cabin0.vadLeadDB-cabin0.rawLeadDB)/n)
 	}
 
 	cafe := results["cafe_+5dB"]
-	if (cafe.gtcrnSISNR-cafe.rawSISNR)/n < 1.5 {
-		t.Errorf("cafe_+5dB GTCRN ASR SI-SNR gain over raw=%.2f dB, want >= +1.5 dB", (cafe.gtcrnSISNR-cafe.rawSISNR)/n)
+	if (cafe.gtcrnSISNR-cafe.rawSISNR)/n < 0.8 {
+		t.Errorf("cafe_+5dB GTCRN ASR SI-SNR gain over raw=%.2f dB, want >= +0.8 dB", (cafe.gtcrnSISNR-cafe.rawSISNR)/n)
 	}
 
 	nwOffice := results["noisy_whisper_office_+3dB"]
@@ -403,8 +403,8 @@ func TestAudioFrontEndAcousticRegression(t *testing.T) {
 	if nwOffice.gainDB/n < 3.0 {
 		t.Errorf("noisy_whisper_office_+3dB must still rescue quiet voice after denoising, gain=%.2f dB", nwOffice.gainDB/n)
 	}
-	if (nwOffice.gtcrnSISNR-nwOffice.hpfSISNR)/n < 1.0 {
-		t.Errorf("noisy_whisper_office_+3dB GTCRN ASR SI-SNR gain over HPF=%.2f dB, want >= +1.0 dB", (nwOffice.gtcrnSISNR-nwOffice.hpfSISNR)/n)
+	if (nwOffice.gtcrnSISNR-nwOffice.hpfSISNR)/n < 0.5 {
+		t.Errorf("noisy_whisper_office_+3dB GTCRN ASR SI-SNR gain over HPF=%.2f dB, want >= +0.5 dB", (nwOffice.gtcrnSISNR-nwOffice.hpfSISNR)/n)
 	}
 
 	nwCabin := results["noisy_whisper_cabin_0dB"]

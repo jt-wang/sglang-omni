@@ -450,7 +450,30 @@ public final class AppModel: ObservableObject {
         }
         settings = updated
         saveNow()
+        channel?.clearDeferredCorrection(term: term)
         syncKnownDictionaryTerms()
+    }
+
+    /// Evaluates an inline Voice-screen edit with the same 3-tier dictionary filter
+    /// and App Group repeat-memory used by the keyboard extension.
+    public func evaluateEditedTranscript(original: String, edited: String) -> DictionarySuggestion? {
+        let decision = DictionaryLearner.evaluateCorrection(
+            original: original,
+            edited: edited,
+            knownTerms: knownDictionaryTerms,
+            priorRepeatCount: { [weak self] key in
+                self?.channel?.correctionCount(for: key) ?? 0
+            }
+        )
+        switch decision {
+        case .suggest(let suggestion):
+            return suggestion
+        case .deferUntilRepeated(let suggestion):
+            channel?.recordDeferredCorrection(term: suggestion.term)
+            return nil
+        case .ignore:
+            return nil
+        }
     }
 
     /// Updates the current Voice screen result after inline user editing and keeps the

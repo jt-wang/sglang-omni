@@ -426,9 +426,7 @@ public struct KeyboardView: View {
     }
 
     private func dictionarySuggestionPill(_ suggestion: DictionarySuggestion) -> some View {
-        let pairText = suggestion.alias.caseInsensitiveCompare(suggestion.term) == .orderedSame
-            ? suggestion.term
-            : "\(suggestion.alias) → \(suggestion.term)"
+        let pairText = suggestion.term
         return HStack(spacing: 6) {
             Image(systemName: "text.badge.plus")
                 .font(.system(size: 11.5, weight: .semibold))

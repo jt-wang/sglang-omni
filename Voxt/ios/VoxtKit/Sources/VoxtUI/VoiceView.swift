@@ -35,9 +35,9 @@ struct VoiceView: View {
 
                     ResultCard(
                         session: session,
-                        knownTerms: model.knownDictionaryTerms,
                         onEditResult: { edited, previous in
                             model.applyEditedSessionResult(edited, previous: previous)
+                            return model.evaluateEditedTranscript(original: previous, edited: edited)
                         },
                         onLearnSuggestion: { suggestion in
                             model.learnDictionarySuggestion(suggestion)
@@ -529,8 +529,7 @@ struct VoiceView: View {
 /// and collapsible raw recognition text.
 struct ResultCard: View {
     @ObservedObject var session: VoiceSession
-    var knownTerms: [KnownDictionaryTerm] = []
-    var onEditResult: (String, String) -> Void = { _, _ in }
+    var onEditResult: (String, String) -> DictionarySuggestion? = { _, _ in nil }
     var onLearnSuggestion: (DictionarySuggestion) -> Void = { _ in }
     var onHandoff: (Feature) -> Void = { _ in }
     @Environment(\.locale) private var locale
@@ -659,9 +658,7 @@ struct ResultCard: View {
     }
 
     private func dictionarySuggestionBar(_ suggestion: DictionarySuggestion) -> some View {
-        let pairText = suggestion.alias.caseInsensitiveCompare(suggestion.term) == .orderedSame
-            ? suggestion.term
-            : "\(suggestion.alias) → \(suggestion.term)"
+        let pairText = suggestion.term
         return HStack(spacing: 8) {
             Image(systemName: "text.badge.plus")
                 .font(.system(size: 12.5, weight: .semibold))
@@ -736,11 +733,6 @@ struct ResultCard: View {
         isEditingResult = false
         resultFieldFocused = false
         guard !trimmed.isEmpty, trimmed != originalBeforeEdit else { return }
-        onEditResult(trimmed, originalBeforeEdit)
-        dictionarySuggestion = DictionaryLearner.detectCorrection(
-            original: originalBeforeEdit,
-            edited: trimmed,
-            knownTerms: knownTerms
-        )
+        dictionarySuggestion = onEditResult(trimmed, originalBeforeEdit)
     }
 }

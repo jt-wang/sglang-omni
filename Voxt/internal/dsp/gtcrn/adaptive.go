@@ -39,8 +39,8 @@ func DefaultAdaptiveConfig() AdaptiveConfig {
 		FullNoiseFloorDB:    -27.0,
 		BypassSNRDB:         12.0,
 		FullNoiseSNRDB:      6.5,
-		MinSNRGateFloorDB:   -47.0,
-		MaxWet:              0.50,
+		MinSNRGateFloorDB:   -45.0,
+		MaxWet:              0.25,
 		VADSidechainFloorDB: -40.0,
 	}
 }
@@ -107,7 +107,7 @@ func (c AdaptiveConfig) WetAndTrigger(floorDB, snrDB float64) (float64, string) 
 	// like real iPhone -44 dBFS floor / 14 dB SNR), require genuinely low SNR (< BypassSNRDB).
 	snrCeiling := c.BypassSNRDB
 	if floorDB > c.BypassFloorDB {
-		snrCeiling = max(snrCeiling, 19.0)
+		snrCeiling = max(snrCeiling, 14.0)
 	}
 	if !math.IsNaN(floorDB) && !math.IsNaN(snrDB) && floorDB > c.MinSNRGateFloorDB && snrDB < snrCeiling {
 		if snrDB <= c.FullNoiseSNRDB {
@@ -213,7 +213,7 @@ func ProcessSplitPCM16(pcm []byte, cfg AdaptiveConfig) (asrPCM, vadPCM []byte, r
 		effectiveSNR = cfg.BypassSNRDB
 	}
 	wet, trigger := cfg.WetAndTrigger(floorDB, effectiveSNR)
-	useVADSidechain := floorDB > cfg.VADSidechainFloorDB || wet >= 0.10
+	useVADSidechain := floorDB > cfg.VADSidechainFloorDB || wet >= 0.05
 	rep = AdaptiveReport{
 		FloorDB:      floorDB,
 		SNRDB:        snrDB,

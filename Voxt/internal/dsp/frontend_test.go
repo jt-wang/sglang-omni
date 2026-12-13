@@ -351,7 +351,7 @@ func TestAdaptiveFrontEndStreamingEngagesGTCRNOnNoisySpeechAndFlushesExactLength
 	if !rep.Streaming {
 		t.Fatalf("expected Streaming=true in report")
 	}
-	if rep.DenoiseBypassed || rep.DenoiseWetMix < 0.25 {
+	if rep.DenoiseBypassed || rep.DenoiseWetMix < 0.20 {
 		t.Fatalf("expected streaming GTCRN to engage on 0 dB noisy cabin, got bypassed=%v wet=%.2f trigger=%q",
 			rep.DenoiseBypassed, rep.DenoiseWetMix, rep.DenoiseTrigger)
 	}

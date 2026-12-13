@@ -425,7 +425,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             } else {
                 sections.append(
                     """
-                    You are a voice dictation cleaner and translator. Clean up the spoken dictation first (remove fillers, repetitions, self-corrections, fix clear recognition errors), then translate naturally into \(config.translateTargetLanguage).
+                    You are a voice dictation cleaner and native translator. Clean up the spoken dictation first (remove fillers, repetitions, self-corrections, fix clear recognition errors), then translate the intended meaning idiomatically into natural \(config.translateTargetLanguage).
+                    Do NOT translate literally or mirror the source sentence structure; reorder clauses and use natural native phrasing while preserving the speaker's intent, tone, and technical/product terms.
                     Output ONLY the final translated text between <output> and </output> with nothing outside those tags.
                     """
                 )

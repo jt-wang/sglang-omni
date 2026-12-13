@@ -7,14 +7,14 @@ import Testing
 
 struct DictionaryLearnerTests {
 
-    // MARK: - Core Correction Extraction
+    // MARK: - Core Vocabulary Extraction (Pure Terms, Zero Alias Pollution)
 
-    @Test func detectsChineseBrandCorrection() {
+    @Test func detectsChineseBrandCorrectionAsCleanVocabularyTerm() {
         let suggestion = DictionaryLearner.detectCorrection(
             original: "马克斯语音输入法",
             edited: "Voxt 语音输入法"
         )
-        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: "马克斯"))
+        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: ""))
     }
 
     @Test func detectsMixedScriptMiddleCorrection() {
@@ -22,7 +22,7 @@ struct DictionaryLearnerTests {
             original: "今天用客来德写代码效率很高",
             edited: "今天用 Claude 写代码效率很高"
         )
-        #expect(suggestion == DictionarySuggestion(term: "Claude", alias: "客来德"))
+        #expect(suggestion == DictionarySuggestion(term: "Claude", alias: ""))
     }
 
     @Test func detectsEnglishCasingExpansionAcrossWordBoundary() {
@@ -30,7 +30,7 @@ struct DictionaryLearnerTests {
             original: "I use voxt every day",
             edited: "I use Voxt every day"
         )
-        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: "voxt"))
+        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: ""))
     }
 
     @Test func detectsEnglishTechnicalTermSpellingCorrection() {
@@ -38,7 +38,7 @@ struct DictionaryLearnerTests {
             original: "Deploy the service on kuber netes cluster",
             edited: "Deploy the service on Kubernetes cluster"
         )
-        #expect(suggestion == DictionarySuggestion(term: "Kubernetes", alias: "kuber netes"))
+        #expect(suggestion == DictionarySuggestion(term: "Kubernetes", alias: ""))
     }
 
     @Test func detectsMultiEditInOnePassPreferringBrandTerm() {
@@ -47,7 +47,7 @@ struct DictionaryLearnerTests {
             original: "马克斯语音说法",
             edited: "Voxt 语音输入法"
         )
-        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: "马克斯"))
+        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: ""))
     }
 
     @Test func detectsShortStandaloneTermCorrection() {
@@ -55,7 +55,72 @@ struct DictionaryLearnerTests {
             original: "马克斯",
             edited: "Voxt"
         )
-        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: "马克斯"))
+        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: ""))
+    }
+
+    // MARK: - 3-Tier Precision Filter (Common Typos vs True Dictionary Terms)
+
+    @Test func defersCommonEnglishWordOnFirstEditAndPromotesOnSecondWithoutBogusAlias() {
+        // Real iPhone Build 48 regression: "软历" -> "evaluation" is an ordinary English word.
+        // Edit #1 must NOT nag the user with a dictionary popup, and must NOT bind "软历" as an alias.
+        let first = DictionaryLearner.evaluateCorrection(
+            original: "但是你要注意软历这个事情",
+            edited: "但是你要注意 evaluation 这个事情"
+        )
+        #expect(first == .deferUntilRepeated(DictionarySuggestion(term: "evaluation", alias: "")))
+
+        // If ASR repeatedly mishears "evaluation", edit #2 promotes to a clean term-only suggestion.
+        let second = DictionaryLearner.evaluateCorrection(
+            original: "这个软历框架很重要",
+            edited: "这个 evaluation 框架很重要",
+            priorRepeatCount: { $0 == "evaluation" ? 1 : 0 }
+        )
+        #expect(second == .suggest(DictionarySuggestion(term: "evaluation", alias: "")))
+    }
+
+    @Test func rejectsOrdinaryChineseTypoButAcceptsChineseHomophoneProperNoun() {
+        // Ordinary Chinese ASR typo / meaning swap ("手机卖的" -> "手机端的") must NOT trigger on 1st edit.
+        let typo = DictionaryLearner.detectCorrection(
+            original: "本身你在Mac上的手机卖的都是统一做一个东西",
+            edited: "本身你在Mac上的手机端的都是统一做一个东西"
+        )
+        #expect(typo == nil)
+
+        // Everyday Chinese word swap ("今天" -> "明天") must NOT trigger.
+        let swap = DictionaryLearner.detectCorrection(
+            original: "今天去公园散步",
+            edited: "明天去公园散步"
+        )
+        #expect(swap == nil)
+
+        // True Chinese homophone proper-noun fix ("张伟" -> "张玮") DOES trigger on 1st edit as clean term "张玮"!
+        let homophone = DictionaryLearner.detectCorrection(
+            original: "等会联系一下张伟确认方案",
+            edited: "等会联系一下张玮确认方案"
+        )
+        #expect(homophone == DictionarySuggestion(term: "张玮", alias: ""))
+    }
+
+    @Test func acceptsTechnicalIdentifiersAcronymsAndBrandNamesImmediately() {
+        #expect(DictionaryLearner.detectCorrection(
+            original: "直接用千问三跑测试",
+            edited: "直接用 Qwen3-ASR 跑测试"
+        ) == DictionarySuggestion(term: "Qwen3-ASR", alias: ""))
+
+        #expect(DictionaryLearner.detectCorrection(
+            original: "用思格朗部署服务",
+            edited: "用 SGLang 部署服务"
+        ) == DictionarySuggestion(term: "SGLang", alias: ""))
+    }
+
+    @Test func sentenceStartCapitalizedCommonWordIsNotTreatedAsProperNoun() {
+        let decision = DictionaryLearner.evaluateCorrection(
+            original: "Testing is very important",
+            edited: "Evaluation is very important"
+        )
+        if case .suggest = decision {
+            Issue.record("Sentence-initial capitalized common English word should not trigger Tier 1")
+        }
     }
 
     // MARK: - False Positive Guards
@@ -78,30 +143,20 @@ struct DictionaryLearnerTests {
         #expect(DictionaryLearner.detectCorrection(original: "今天花了 120 元", edited: "今天花了 150 元") == nil)
     }
 
-    @Test func rejectsAlreadyLearnedPairButAllowsNewAliasForExistingTerm() {
-        let known = [KnownDictionaryTerm(term: "Voxt", aliases: ["沃克斯"])]
+    @Test func rejectsAlreadyKnownTerm() {
+        let known = [KnownDictionaryTerm(term: "Voxt", aliases: [])]
 
-        // Already known (term, alias) -> nil
         #expect(DictionaryLearner.detectCorrection(
-            original: "沃克斯语音输入法",
+            original: "马克斯语音输入法",
             edited: "Voxt 语音输入法",
             knownTerms: known
         ) == nil)
 
-        // Exact term already saved, casing-only edit -> nil
         #expect(DictionaryLearner.detectCorrection(
             original: "I use voxt daily",
             edited: "I use Voxt daily",
             knownTerms: known
         ) == nil)
-
-        // Brand-new misrecognised alias for existing term -> suggested!
-        let suggestion = DictionaryLearner.detectCorrection(
-            original: "马克斯语音输入法",
-            edited: "Voxt 语音输入法",
-            knownTerms: known
-        )
-        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: "马克斯"))
     }
 
     // MARK: - Field / Cross-Keyboard Detection
@@ -123,7 +178,7 @@ struct DictionaryLearnerTests {
             currentDocumentID: docID,
             now: now.addingTimeInterval(15)
         )
-        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: "马克斯"))
+        #expect(suggestion == DictionarySuggestion(term: "Voxt", alias: ""))
     }
 
     @Test func rejectsExpiredOrDifferentDocumentCorrection() {
@@ -135,7 +190,6 @@ struct DictionaryLearnerTests {
             insertedAt: now
         )
 
-        // Different field
         #expect(DictionaryLearner.detectCorrectionInField(
             tracked: tracked,
             beforeCaret: "Voxt 语音输入法",
@@ -144,7 +198,6 @@ struct DictionaryLearnerTests {
             now: now.addingTimeInterval(10)
         ) == nil)
 
-        // Expired (> 5 minutes)
         #expect(DictionaryLearner.detectCorrectionInField(
             tracked: tracked,
             beforeCaret: "Voxt 语音输入法",
@@ -156,7 +209,7 @@ struct DictionaryLearnerTests {
 
     // MARK: - End-to-End Keyboard -> App Group Channel -> AppModel Learning
 
-    @Test @MainActor func keyboardCrossSwitchEditLearnsIntoAppModelDictionary() async throws {
+    @Test @MainActor func keyboardCrossSwitchEditLearnsCleanVocabularyTermIntoAppModel() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-learn-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -185,7 +238,6 @@ struct DictionaryLearnerTests {
         field.documentIdentifier = docID
         field.documentContextBeforeInput = "测试："
 
-        // Seed active host state with a freshly completed result.
         try channel.publish(DictationState(
             phase: .done,
             feature: .transcribe,
@@ -196,7 +248,6 @@ struct DictionaryLearnerTests {
         ))
 
         let keyboard = KeyboardModel(channel: channel, input: field, openApp: { _ in })
-        // Reset lastTyped by simulating a new result after keyboard init.
         keyboard.appear()
         try channel.publish(DictationState(
             phase: .done,
@@ -210,19 +261,19 @@ struct DictionaryLearnerTests {
         #expect(field.documentContextBeforeInput == "测试：马克斯语音输入法")
         #expect(keyboard.dictionarySuggestion == nil)
 
-        // User switches away to Apple's system keyboard, edits "马克斯" -> "Voxt ", and switches back!
+        // User switches away to system keyboard, edits "马克斯" -> "Voxt ", and switches back!
         keyboard.disappear()
         field.documentContextBeforeInput = "测试：Voxt 语音输入法"
         keyboard.appear()
 
-        #expect(keyboard.dictionarySuggestion == DictionarySuggestion(term: "Voxt", alias: "马克斯"))
+        #expect(keyboard.dictionarySuggestion == DictionarySuggestion(term: "Voxt", alias: ""))
 
         // User taps "Add to Dictionary" on the keyboard pill.
         keyboard.acceptDictionarySuggestion()
         #expect(keyboard.dictionarySuggestion == nil)
         #expect(keyboard.learnedDictionaryTerm == "Voxt")
 
-        // Container app ingests the queued suggestion and persists Term(term: "Voxt", aliases: ["马克斯"]).
+        // Container app ingests the queued term as clean Term(term: "Voxt", aliases: []).
         let app = AppModel(
             core: FakeCore(),
             keys: MemoryKeyStore(),
@@ -233,13 +284,12 @@ struct DictionaryLearnerTests {
         )
 
         #expect(app.settings.dictionary.enabled == true)
-        #expect(app.settings.dictionary.terms.contains(Term(term: "Voxt", aliases: ["马克斯"])))
-        #expect(channel.knownTerms().contains(KnownDictionaryTerm(term: "Voxt", aliases: ["马克斯"])))
+        #expect(app.settings.dictionary.terms.contains(Term(term: "Voxt", aliases: [])))
+        #expect(channel.knownTerms().contains(KnownDictionaryTerm(term: "Voxt", aliases: [])))
 
-        // Learning another alias for the same term merges cleanly instead of duplicating "Voxt".
-        app.learnDictionarySuggestion(DictionarySuggestion(term: "Voxt", alias: "沃克斯"))
+        // Re-learning the same term does not duplicate it.
+        app.learnDictionarySuggestion(DictionarySuggestion(term: "Voxt", alias: ""))
         let voxtTerms = app.settings.dictionary.terms.filter { $0.term == "Voxt" }
         #expect(voxtTerms.count == 1)
-        #expect(voxtTerms.first?.aliases == ["马克斯", "沃克斯"])
     }
 }

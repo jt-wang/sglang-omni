@@ -625,6 +625,7 @@ public final class KeyboardModel: ObservableObject {
     public func acceptDictionarySuggestion() {
         guard let suggestion = dictionarySuggestion else { return }
         channel?.appendLearnedTerm(suggestion)
+        channel?.clearDeferredCorrection(term: suggestion.term)
         dictionarySuggestion = nil
         clearTrackedInsertion()
         learnedNoticeTask?.cancel()
@@ -641,12 +642,16 @@ public final class KeyboardModel: ObservableObject {
 
     /// Dismisses the current dictionary suggestion without adding it.
     public func dismissDictionarySuggestion() {
+        if let suggestion = dictionarySuggestion {
+            channel?.clearDeferredCorrection(term: suggestion.term)
+        }
         dictionarySuggestion = nil
         clearTrackedInsertion()
     }
 
     /// Inspects the current text field against the most recent tracked insertion
-    /// to detect focused user corrections (including edits made in another keyboard).
+    /// using the 3-tier dictionary filter (proper nouns/OOV immediately, CJK homophones
+    /// immediately, ordinary words only after repeated corrections).
     public func checkForDictionaryCorrection(now: Date = Date()) {
         guard stage == nil, !inKeyboardProcessing, input.isReadyForInput else { return }
         guard let tracked = channel?.trackedInsertion() ?? localTrackedInsertion else { return }
@@ -656,20 +661,31 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         let currentDocID = input.documentIdentifier?.uuidString
-        let suggestion = DictionaryLearner.detectCorrectionInField(
+        let decision = DictionaryLearner.evaluateCorrectionInField(
             tracked: tracked,
             beforeCaret: input.documentContextBeforeInput,
             afterCaret: input.documentContextAfterInput,
             currentDocumentID: currentDocID,
             now: now,
-            knownTerms: channel?.knownTerms() ?? []
+            knownTerms: channel?.knownTerms() ?? [],
+            priorRepeatCount: { [weak self] key in
+                self?.channel?.correctionCount(for: key, now: now) ?? 0
+            }
         )
-        if let suggestion {
+        switch decision {
+        case .suggest(let suggestion):
             if dictionarySuggestion != suggestion {
                 learnedNoticeTask?.cancel()
                 learnedDictionaryTerm = nil
                 dictionarySuggestion = suggestion
             }
+        case .deferUntilRepeated(let suggestion):
+            // Record silently once and clear tracked insertion so cursor moves
+            // in the same dictation never double-count the same edit.
+            channel?.recordDeferredCorrection(term: suggestion.term, now: now)
+            clearTrackedInsertion()
+        case .ignore:
+            break
         }
     }
 
