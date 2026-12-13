@@ -24,6 +24,13 @@ public final class AppModel: ObservableObject {
             if settings.diagnostics != oldValue.diagnostics {
                 DiagnosticsLog.shared.setConfig(settings.diagnostics)
             }
+            if settings.keyboard.ready != oldValue.keyboard.ready {
+                if settings.keyboard.ready {
+                    Task { await self.dictation?.activate() }
+                } else {
+                    dictation?.end()
+                }
+            }
             scheduleSave()
         }
     }
@@ -38,6 +45,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var isKeyboardAddedInSystem = false
     /// Shown briefly when woken from the keyboard extension so the user knows to swipe back.
     @Published public var keyboardJustWoken = false
+    /// Shown when waking the keyboard failed instead of falsely reporting ready.
+    @Published public var keyboardWakeError: String?
     /// Persisted first-open walkthrough progress.
     @Published public private(set) var onboarding: OnboardingProgress
     @Published public private(set) var history: [HistoryEntry] = []
@@ -140,18 +149,30 @@ public final class AppModel: ObservableObject {
         refreshKeyboardInstallation()
         guard settings.keyboard.ready else { return }
         await dictation?.activate()
+        if dictation?.active == true {
+            keyboardWakeError = nil
+        }
     }
 
     /// Handles a deep link from the keyboard extension (`voxt://dictation`).
     /// Activates the background session and remembers `keyboard.ready = true`
-    /// so future launches keep the keyboard ready automatically.
+    /// so future launches keep the keyboard ready automatically. Only shows the
+    /// ready banner when activation genuinely succeeded.
     public func handleExternalURL(_ url: URL) async {
         if DictationChannel.isStart(url) {
             if !settings.keyboard.ready {
                 settings.keyboard.ready = true
+                saveNow()
             }
             await dictation?.open(url)
-            keyboardJustWoken = true
+            if dictation?.active == true {
+                keyboardWakeError = nil
+                keyboardJustWoken = true
+            } else {
+                keyboardJustWoken = false
+                keyboardWakeError = dictation?.lastError
+                    ?? L("Could not start the Voxt keyboard session. Check Microphone access in Settings.")
+            }
         }
     }
 
@@ -161,6 +182,14 @@ public final class AppModel: ObservableObject {
         settings.keyboard.ready = true
         saveNow()
         await dictation?.activate()
+        if dictation?.active == true {
+            keyboardWakeError = nil
+            keyboardJustWoken = true
+        } else {
+            keyboardJustWoken = false
+            keyboardWakeError = dictation?.lastError
+                ?? L("Could not start the Voxt keyboard session. Check Microphone access in Settings.")
+        }
     }
 
     /// Checks whether the Voxt keyboard extension is listed in iOS's active keyboard list.

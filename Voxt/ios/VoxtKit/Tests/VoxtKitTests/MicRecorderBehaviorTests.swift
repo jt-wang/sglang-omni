@@ -129,37 +129,6 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     }
 }
 
-private final class FakeAudioKeepAliveDriver: AudioKeepAliveDriver, @unchecked Sendable {
-    let lock = NSLock()
-    private var _active = false
-    var startCount = 0
-    var stopCount = 0
-    var startError: Error?
-    var onStart: (@Sendable () -> Void)?
-
-    var isActive: Bool { lock.withLock { _active } }
-
-    func start() throws {
-        let hook = try lock.withLock { () -> (@Sendable () -> Void)? in
-            startCount += 1
-            if let error = startError {
-                _active = false
-                throw error
-            }
-            _active = true
-            return onStart
-        }
-        hook?()
-    }
-
-    func stop() {
-        lock.withLock {
-            stopCount += 1
-            _active = false
-        }
-    }
-}
-
 private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, frames: AVAudioFrameCount) -> AVAudioPCMBuffer {
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: channels, interleaved: false)!
     let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
@@ -177,10 +146,9 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
 /// Regression suite covering MicRecorder's real state machine, OSStatus 560557684 prevention,
 /// AVAudioEngine configuration changes, interruptions, media-services reset, and SampleConverter.
 @Suite struct MicRecorderBehaviorTests {
-    @Test func heldBackgroundRecordingNeverDropsMixWithOthersAndOnlyOpensMicWhileSpeaking() async throws {
+    @Test func heldBackgroundRecordingStartsEngineInForegroundAndNeverTearsDownOnStop() async throws {
         let session = FakeAudioSessionDriver()
         let engine = FakeAudioEngineDriver()
-        let keepAlive = FakeAudioKeepAliveDriver()
         final class Clock: @unchecked Sendable {
             let lock = NSLock()
             var now: TimeInterval = 10
@@ -188,56 +156,49 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
             func advance(_ dt: TimeInterval) { lock.withLock { now += dt } }
         }
         let clock = Clock()
-        let recorder = MicRecorder(session: session, engine: engine, keepAlive: keepAlive, clock: { clock.read() })
+        let recorder = MicRecorder(session: session, engine: engine, clock: { clock.read() })
 
-        // Keyboard session holds in idle using silent output keep-alive WITHOUT opening mic tap (no orange dot).
+        // Regression guard against iOS background suspension & OSStatus 561145187 (cannotStartRecording):
+        // hold() MUST start AVAudioEngine in the foreground BEFORE switching back to the keyboard,
+        // and MUST configure mixWithOthers=true.
         try await recorder.hold(onLost: {})
         #expect(session.lock.withLock { session.configureHistory } == [true])
         #expect(session.lock.withLock { session.activeHistory } == [true])
-        #expect(keepAlive.isActive)
-        #expect(!engine.isRunning && engine.lock.withLock { engine.startTapCount } == 0)
+        #expect(engine.isRunning && engine.lock.withLock { engine.startTapCount } == 1)
 
         // User dictates from keyboard while Voxt is backgrounded:
-        // start() MUST NOT switch to mixWithOthers=false (OSStatus 560557684),
-        // opens the mic tap on demand, and pauses silent keep-alive while recording.
+        // start() MUST reuse the already-running engine without dropping .mixWithOthers (OSStatus 560557684).
         try await recorder.start(onLevel: { _ in }, onInterrupted: {})
         #expect(session.lock.withLock { session.configureHistory } == [true])
         #expect(session.lock.withLock { session.activeHistory } == [true])
         #expect(engine.isRunning && engine.lock.withLock { engine.startTapCount } == 1)
-        #expect(!keepAlive.isActive)
 
         // Feed audio across a 48 kHz stereo buffer and stop:
-        // stop() MUST re-enable silent keep-alive BEFORE rebuilding the engine so
-        // there is zero background gap and hardware mic releases immediately (orange dot off).
-        let keepAliveRestartedBeforeRebuild = LockBox(false)
-        keepAlive.lock.withLock {
-            keepAlive.onStart = { [engine] in
-                if engine.lock.withLock({ engine.rebuildCount }) == 0 {
-                    keepAliveRestartedBeforeRebuild.set(true)
-                }
-            }
-        }
+        // stop() while held MUST keep the engine live (never tear down inputNode in the background).
         engine.emit(makeSineBuffer(sampleRate: 48_000, channels: 2, frames: 2400))
         let rec = recorder.stop()
         #expect(!rec.samples.isEmpty)
         clock.advance(0.1)
         try await Task.sleep(for: .milliseconds(40))
         #expect(session.lock.withLock { session.configureHistory } == [true])
-        #expect(keepAliveRestartedBeforeRebuild.get() == true)
-        #expect(keepAlive.isActive)
-        #expect(!engine.isRunning && engine.lock.withLock { engine.rebuildCount } == 1)
+        #expect(engine.isRunning && engine.lock.withLock { engine.rebuildCount } == 0)
+
+        // If iOS ever stopped the engine in the background, calling hold() again upon foregrounding
+        // MUST immediately re-open the engine so the next keyboard dictation works.
+        engine.setRunning(false)
+        try await recorder.hold(onLost: {})
+        #expect(engine.isRunning && engine.lock.withLock { engine.startTapCount } == 2)
 
         recorder.release()
         try await Task.sleep(for: .milliseconds(40))
-        #expect(!engine.isRunning && !keepAlive.isActive)
+        #expect(!engine.isRunning)
         #expect(session.lock.withLock { session.activeHistory }.last == false)
     }
 
     @Test func osStatus560557684OnRearmFailsCleanlyAndNotifiesOnLostInsteadOfZombieReadyState() async throws {
         let session = FakeAudioSessionDriver()
         let engine = FakeAudioEngineDriver()
-        let keepAlive = FakeAudioKeepAliveDriver()
-        let recorder = MicRecorder(session: session, engine: engine, keepAlive: keepAlive, clock: { 100 })
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 100 })
         let lostBox = LockBox(false)
 
         try await recorder.hold(onLost: { lostBox.set(true) })
@@ -258,14 +219,13 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         }
         // Held state must be torn down and onLost invoked so DictationHost does not stay stuck in .ready.
         #expect(lostBox.get() == true)
-        #expect(!engine.isRunning && !keepAlive.isActive)
+        #expect(!engine.isRunning)
     }
 
     @Test func interruptionEndedWithoutShouldResumeDoesNotBlindlyRearmInBackground() async throws {
         let session = FakeAudioSessionDriver()
         let engine = FakeAudioEngineDriver()
-        let keepAlive = FakeAudioKeepAliveDriver()
-        let recorder = MicRecorder(session: session, engine: engine, keepAlive: keepAlive, clock: { 50 })
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 50 })
         let lostBox = LockBox(false)
 
         try await recorder.hold(onLost: { lostBox.set(true) })
@@ -279,11 +239,11 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         try await Task.sleep(for: .milliseconds(30))
         #expect(lostBox.get() == false)
 
-        // When shouldResume == true and activation succeeds, the held session resumes silent keep-alive (no mic tap).
+        // When shouldResume == true and activation succeeds, the held session re-arms the engine.
         session.lock.withLock { session.setActiveError = nil }
         session.postInterruption(began: false, shouldResume: true)
         try await Task.sleep(for: .milliseconds(40))
-        #expect(keepAlive.isActive && !engine.isRunning)
+        #expect(engine.isRunning)
         #expect(lostBox.get() == false)
         recorder.release()
     }
@@ -291,8 +251,7 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
     @Test func mediaServicesWereResetInterruptsActiveRecordingAndRebuildsEngine() async throws {
         let session = FakeAudioSessionDriver()
         let engine = FakeAudioEngineDriver()
-        let keepAlive = FakeAudioKeepAliveDriver()
-        let recorder = MicRecorder(session: session, engine: engine, keepAlive: keepAlive, clock: { 20 })
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 20 })
         let interruptedBox = LockBox(false)
 
         try await recorder.hold(onLost: {})
@@ -305,17 +264,16 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
 
         _ = recorder.stop()
         try await Task.sleep(for: .milliseconds(40))
-        // After stopping the interrupted recording, held session returns to silent keep-alive (no mic tap).
-        #expect(keepAlive.isActive && !engine.isRunning)
+        // After stopping the interrupted recording, held session re-arms the engine.
+        #expect(engine.isRunning)
         recorder.release()
     }
 
     @Test func configurationChangeMidRecordingRearmsAndOnlyInterruptsIfRearmFails() async throws {
         let session = FakeAudioSessionDriver()
         let engine = FakeAudioEngineDriver()
-        let keepAlive = FakeAudioKeepAliveDriver()
         let clockBox = LockBox<TimeInterval>(10.0)
-        let recorder = MicRecorder(session: session, engine: engine, keepAlive: keepAlive, clock: { clockBox.get() })
+        let recorder = MicRecorder(session: session, engine: engine, clock: { clockBox.get() })
         let interruptedBox = LockBox(false)
 
         try await recorder.start(onLevel: { _ in }, onInterrupted: { interruptedBox.set(true) })

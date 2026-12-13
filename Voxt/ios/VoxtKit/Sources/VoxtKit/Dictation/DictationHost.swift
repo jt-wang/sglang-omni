@@ -14,6 +14,8 @@ import VoxtBridge
 public final class DictationHost: ObservableObject {
     /// Whether the keyboard's session is on (the app holds the microphone).
     @Published public private(set) var active = false
+    /// Human-readable reason if the most recent activation failed; nil once active.
+    @Published public private(set) var lastError: String?
 
     private let channel: DictationChannel
     /// The keyboard's: every change of it is the keyboard's.
@@ -26,7 +28,7 @@ public final class DictationHost: ObservableObject {
     /// counts, how long an idle held session stays open, and how long an
     /// unacknowledged answer stays on disk.
     var beat: Duration = .seconds(2)
-    private let beatLife: TimeInterval = 6
+    private let beatLife: TimeInterval = 10
     var idleTimeout: Duration = .seconds(300)
     var resultRetention: Duration = .seconds(15)
 
@@ -75,11 +77,29 @@ public final class DictationHost: ObservableObject {
 
     /// Turns the keyboard's session on: holds the microphone and listens
     /// for commands. The app opening and the keyboard's link can ask
-    /// together: they share one turning on.
+    /// together: they share one turning on. If already marked active, re-verifies
+    /// the held microphone engine and immediately publishes a fresh heartbeat so
+    /// switching straight back to the keyboard never sees a stale state.
     public func activate() async {
-        guard !active else { return }
         if let existing = turningOn {
             await existing.value
+            return
+        }
+        if active {
+            do {
+                try await microphone.hold(onLost: { [weak self] in
+                    Task { @MainActor in self?.end() }
+                })
+                lastError = nil
+                if heartbeat == nil {
+                    startHeartbeat()
+                }
+                publish()
+                handleCommand()
+            } catch {
+                end()
+                fail(error as? RecorderError == .microphoneDenied ? .microphoneDenied : .other(error.localizedDescription))
+            }
             return
         }
         let gen = activationGeneration
@@ -113,6 +133,7 @@ public final class DictationHost: ObservableObject {
             return
         }
         active = true
+        lastError = nil
         DiagnosticsLog.shared.record(.keyboard, "keyboard.host.active")
         observation = channel.observe(.command) { [weak self] in
             Task { @MainActor in self?.handleCommand() }
@@ -314,8 +335,10 @@ public final class DictationHost: ObservableObject {
     }
 
     private func fail(_ problem: SessionProblem) {
+        let message = describe(problem)
+        lastError = message
         state.phase = .off
-        state.message = describe(problem)
+        state.message = message
         publish()
     }
 

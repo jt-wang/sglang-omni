@@ -15,7 +15,7 @@ struct VoxtApp: App {
                     Task { await model.handleExternalURL(url) } // the keyboard turning its session on
                 }
         }
-        .onChange(of: phase) { _, phase in
+        .onChange(of: phase, initial: true) { _, phase in
             if phase == .active {
                 Task { await model.readyKeyboard() } // the keyboard then works in other apps
             } else {

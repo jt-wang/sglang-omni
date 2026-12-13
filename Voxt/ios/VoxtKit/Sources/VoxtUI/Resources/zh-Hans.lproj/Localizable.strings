@@ -222,3 +222,4 @@
 "Copied diagnostic logs will contain your recognized and cleaned text. Only turn this on when sharing a reproduction you are comfortable disclosing." = "复制出的诊断日志将包含识别与整理后的文字，请仅在方便向开发者提供复现信息时开启。";
 "Copied diagnostic logs will contain your custom prompt rules. Only turn this on when debugging formatting behavior." = "复制出的诊断日志将包含你自定义的提示词规则，请仅在排查排版效果时开启。";
 "Allows attaching recent recordings when troubleshooting speech recognition issues. Turn off when finished." = "排查语音识别异常时允许附带最近录音，排查完毕后建议关闭。";
+"Could not start the Voxt keyboard session. Check Microphone access in Settings." = "无法启动 Voxt 键盘会话，请检查系统设置中的麦克风权限。";

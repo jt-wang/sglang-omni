@@ -254,6 +254,57 @@ import VoxtBridge
         #expect(HistoryTimeFormat.duration(80.0) == "1m 20s")
         #expect(HistoryTimeFormat.duration(0.4) == "1s")
     }
+
+    @Test func handleExternalURLNeverClaimsAwakeWhenActivationFailsAndRecoversOnRetry() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-wake-test-\(UUID().uuidString)")
+        let channel = DictationChannel(directory: dir.appendingPathComponent("Dictation"), name: "test.wake.\(UUID().uuidString)")
+        let recorder = FakeRecorder()
+        recorder.holdError = RecorderError.noInput
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: recorder,
+            directory: dir,
+            saveDelay: .milliseconds(10),
+            channel: channel,
+            microphoneAllowed: { true }
+        )
+
+        // 1) When microphone.hold() fails, the app MUST NOT lie and say "Keyboard awake",
+        //    and MUST surface keyboardWakeError while leaving channel state offline.
+        await model.handleExternalURL(DictationChannel.startURL)
+        #expect(!model.keyboardActive)
+        #expect(!model.keyboardJustWoken)
+        #expect(model.keyboardWakeError != nil)
+        #expect(channel.state()?.isAlive(at: Date()) != true)
+
+        // 2) Once the microphone recovers, activating succeeds, clears the error,
+        //    and publishes a live .ready state that the keyboard immediately accepts.
+        recorder.holdError = nil
+        await model.handleExternalURL(DictationChannel.startURL)
+        #expect(model.keyboardActive)
+        #expect(model.keyboardJustWoken)
+        #expect(model.keyboardWakeError == nil)
+        let state = try #require(channel.state())
+        #expect(state.phase == .ready && state.isAlive(at: Date()))
+
+        // 3) Re-opening voxt://dictation while already active MUST re-verify hold()
+        //    and immediately publish a fresh aliveUntil timestamp (never a stale no-op).
+        let beforeHeldCount = recorder.heldCount
+        try channel.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-5)))
+        #expect(channel.state()?.isAlive(at: Date()) == false)
+        await model.handleExternalURL(DictationChannel.startURL)
+        #expect(recorder.heldCount == beforeHeldCount + 1)
+        #expect(channel.state()?.isAlive(at: Date()) == true)
+
+        // 4) Toggling settings.keyboard.ready off ends dictation; toggling it back on immediately re-activates.
+        model.settings.keyboard.ready = false
+        #expect(!model.keyboardActive)
+        model.settings.keyboard.ready = true
+        await waitUntil(seconds: 2) { model.keyboardActive }
+        #expect(model.keyboardActive && channel.state()?.isAlive(at: Date()) == true)
+        model.turnOffKeyboard()
+    }
 }
 
 /// A Keychain without the app's entitlement (errSecMissingEntitlement)
