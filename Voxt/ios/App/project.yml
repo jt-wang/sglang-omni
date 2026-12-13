@@ -65,7 +65,6 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
-        "INFOPLIST_KEY_UISupportedInterfaceOrientations~ipad": "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Voxt records your voice to transcribe, translate or rewrite it.
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Voxt recognises your speech with Apple's speech recognition, on this iPhone when you choose so.
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/../build/iphoneos

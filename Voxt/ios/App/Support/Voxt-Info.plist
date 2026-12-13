@@ -17,6 +17,13 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
 	<key>VoxtAppGroup</key>
 	<string>$(VOXT_APP_GROUP)</string>
 </dict>
