@@ -15,7 +15,6 @@
 "Allow Full Access" = "Allow Full Access";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Settings → General → Keyboard → Keyboards → Voxt";
 "Next keyboard" = "Next keyboard";
-"space" = "space";
 "Delete" = "Delete";
 "Return" = "Return";
 "Retry" = "Retry";
@@ -26,8 +25,7 @@
 "Insert" = "Insert";
 "Copy" = "Copy";
 "Discard?" = "Discard?";
-"Wake Voxt" = "Wake Voxt";
-"Tap anywhere here to wake Voxt" = "Tap anywhere here to wake Voxt";
+"Tap to speak · wakes Voxt" = "Tap to speak · wakes Voxt";
 "Add to Dictionary" = "Add to Dictionary";
 "Added \"%@\" to Dictionary" = "Added \"%@\" to Dictionary";
 "Dismiss" = "Dismiss";

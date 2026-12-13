@@ -843,6 +843,37 @@ final class FakeInput: TextInput {
         #expect(offline.opened.urls.count == 1 && offline.model.status == .ready && !offline.model.isRecording)
     }
 
+    @Test func tappingWhileOfflineAutoStartsRecordingImmediatelyOnReturn() throws {
+        let s = Setup()
+        s.model.select(.translate)
+        s.model.appear()
+        // Tap while offline -> opens Voxt and records pending auto-record intent.
+        s.model.activateApp()
+        #expect(s.opened.urls == [DictationChannel.startURL])
+        s.model.disappear()
+
+        // Container app activates the background session while user switches back.
+        try s.channel!.publish(Self.alive(.ready))
+
+        // Returning to the keyboard immediately starts recording in the chosen feature (no second tap!).
+        s.model.appear()
+        #expect(s.model.stage == .listening)
+        #expect(s.model.choice == .translate)
+        #expect(s.channel!.command()?.action == .start)
+        // Intent is consumed once: a second appear does not restart or double-send.
+        #expect(s.channel!.consumePendingAutoRecord() == nil)
+    }
+
+    @Test func expiredPendingAutoRecordDoesNotAutoStart() throws {
+        let s = Setup()
+        s.channel!.setPendingAutoRecord(PendingAutoRecord(feature: .transcribe, requestedAt: Date().addingTimeInterval(-60)))
+        try s.channel!.publish(Self.alive(.ready))
+        s.model.appear()
+        #expect(s.model.stage == nil)
+        #expect(s.model.status == .ready)
+        #expect(s.channel!.command() == nil)
+    }
+
     @Test func keyboardFollowsAppLanguageThroughChannel() throws {
         let channel = testChannel()
         try channel.setLanguage("zh-Hans")

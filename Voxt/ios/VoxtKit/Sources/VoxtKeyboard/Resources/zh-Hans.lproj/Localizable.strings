@@ -15,7 +15,6 @@
 "Allow Full Access" = "请开启“完全访问”";
 "Settings → General → Keyboard → Keyboards → Voxt" = "设置 → 通用 → 键盘 → 键盘 → Voxt";
 "Next keyboard" = "下一个键盘";
-"space" = "空格";
 "Delete" = "删除";
 "Return" = "换行";
 "Retry" = "重试";
@@ -26,8 +25,7 @@
 "Insert" = "插入";
 "Copy" = "复制";
 "Discard?" = "放弃？";
-"Wake Voxt" = "唤醒 Voxt";
-"Tap anywhere here to wake Voxt" = "点按此处唤醒 Voxt 说话";
+"Tap to speak · wakes Voxt" = "点按说话 · 首次需唤醒";
 "Add to Dictionary" = "加入词典";
 "Added \"%@\" to Dictionary" = "已加入词典：%@";
 "Dismiss" = "知道了";

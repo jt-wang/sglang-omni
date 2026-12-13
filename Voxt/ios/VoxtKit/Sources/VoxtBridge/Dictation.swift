@@ -190,6 +190,18 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     }
 }
 
+/// Lightweight intent stored by the keyboard when the user taps Speak while the
+/// container app session is offline, so returning to the keyboard starts recording immediately.
+public struct PendingAutoRecord: Codable, Equatable, Sendable {
+    public let feature: DictationFeature
+    public let requestedAt: Date
+
+    public init(feature: DictationFeature, requestedAt: Date = Date()) {
+        self.feature = feature
+        self.requestedAt = requestedAt
+    }
+}
+
 /// The files and notifications between the keyboard and the app.
 public final class DictationChannel: @unchecked Sendable {
     public enum Signal: String, Sendable {
@@ -245,6 +257,7 @@ public final class DictationChannel: @unchecked Sendable {
     private let learnedTermsURL: URL
     private let knownTermsURL: URL
     private let correctionHistoryURL: URL
+    private let pendingAutoRecordURL: URL
 
     public init(directory: URL, name: String) {
         self.directory = directory
@@ -260,6 +273,7 @@ public final class DictationChannel: @unchecked Sendable {
         learnedTermsURL = directory.appendingPathComponent("learned_terms.json")
         knownTermsURL = directory.appendingPathComponent("known_terms.json")
         correctionHistoryURL = directory.appendingPathComponent("correction_history.json")
+        pendingAutoRecordURL = directory.appendingPathComponent("pending_auto_record.json")
     }
 
     private struct ResultAck: Codable {
@@ -478,6 +492,36 @@ public final class DictationChannel: @unchecked Sendable {
         if entries.count != before {
             try? write(entries, to: correctionHistoryURL)
         }
+    }
+
+    // MARK: - Auto-Record on Return After Wake
+
+    /// Marks that the user tapped Speak while offline and wants recording to start
+    /// automatically the instant they return to the keyboard after waking the app.
+    public func setPendingAutoRecord(_ pending: PendingAutoRecord) {
+        try? write(pending, to: pendingAutoRecordURL)
+    }
+
+    /// Atomically consumes a fresh pending auto-record request (nil if absent or expired).
+    public func consumePendingAutoRecord(now: Date = Date(), maxAge: TimeInterval = 30) -> PendingAutoRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: pendingAutoRecordURL),
+              let pending = try? decoder.decode(PendingAutoRecord.self, from: data) else {
+            return nil
+        }
+        try? FileManager.default.removeItem(at: pendingAutoRecordURL)
+        guard now.timeIntervalSince(pending.requestedAt) <= maxAge else {
+            return nil
+        }
+        return pending
+    }
+
+    /// Clears any pending auto-record request.
+    public func clearPendingAutoRecord() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: pendingAutoRecordURL)
     }
 
     /// Calls handler, on the main queue, whenever the other side posts

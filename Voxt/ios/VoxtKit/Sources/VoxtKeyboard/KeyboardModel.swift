@@ -261,6 +261,7 @@ public final class KeyboardModel: ObservableObject {
         }
         refresh(checkLanguage: true)
         checkForDictionaryCorrection()
+        maybeAutoStartAfterWake(now: now)
         guard let channel, observation == nil else { return }
         observation = channel.observe(.state) { [weak self] in
             Task { @MainActor in self?.follow() }
@@ -334,6 +335,7 @@ public final class KeyboardModel: ObservableObject {
             // Start refused: fall through immediately to Route A below.
         }
         guard let state = hostState, hostAlive else {
+            channel.setPendingAutoRecord(PendingAutoRecord(feature: preferredChoice))
             openApp(DictationChannel.startURL)
             return
         }
@@ -528,7 +530,41 @@ public final class KeyboardModel: ObservableObject {
             refresh()
             return
         }
+        channel.setPendingAutoRecord(PendingAutoRecord(feature: preferredChoice))
         openApp(DictationChannel.startURL)
+    }
+
+    /// Starts recording immediately when the user returns to the keyboard after
+    /// tapping Speak while offline, eliminating the redundant second tap.
+    private func maybeAutoStartAfterWake(now: Date) {
+        guard onScreen,
+              input.isReadyForInput,
+              stage == nil,
+              !inKeyboardProcessing,
+              awaitingStop == nil,
+              let channel,
+              let state = channel.state(),
+              state.isAlive(at: now),
+              state.phase == .ready || state.phase == .done || state.phase == .failed,
+              let pending = channel.consumePendingAutoRecord(now: now) else {
+            return
+        }
+        guard let id = send(.start) else { return }
+        insertion = nil
+        recoveryText = nil
+        clearDictionaryLearningState(clearTracked: true)
+        saved = nil
+        cancelled = nil
+        preferredChoice = pending.feature
+        choice = pending.feature
+        recordingDocumentID = input.documentIdentifier
+        started = id
+        stage = .listening
+        note = ""
+        liveTranscript = ""
+        levels = []
+        startedAt = now
+        show(.recording(0))
     }
 
     /// Starts an experimental in-keyboard recording session with automatic fallback to Route A.

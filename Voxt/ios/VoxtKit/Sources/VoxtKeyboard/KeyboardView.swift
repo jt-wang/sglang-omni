@@ -98,6 +98,11 @@ public struct KeyboardView: View {
                 VoxtHaptics.success()
             }
         }
+        .onChange(of: model.isRecording) { oldValue, newValue in
+            if !oldValue && newValue && !touching {
+                VoxtHaptics.mediumImpact()
+            }
+        }
     }
 
     private var stageKey: Int {
@@ -144,31 +149,6 @@ public struct KeyboardView: View {
                     )
                     .voxtGlassID("kb.top", in: stageNamespace)
 
-                case .off:
-                    Button {
-                        VoxtHaptics.mediumImpact()
-                        model.activateApp()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(theme.colors.textMuted.color)
-                                .frame(width: 6, height: 6)
-                            Text(K("Wake Voxt"))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(theme.colors.textPrimary.color)
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(height: 30)
-                        .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.92) : Color.white.opacity(0.92)))
-                        .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(K("Wake Voxt"))
-                    .voxtGlassID("kb.top", in: stageNamespace)
-
                 case .needsFullAccess:
                     Text("Voxt")
                         .font(.system(size: 12.5, weight: .semibold))
@@ -181,8 +161,8 @@ public struct KeyboardView: View {
 
                 default:
                     let active = model.stage == .choosing ? model.choice : model.preferredChoice
-                    // Unified monochrome glass capsule matching the main app's mode switcher:
-                    // 1 tap flips between Transcribe and Translate without competing with the mic orb.
+                    // Unified monochrome glass capsule across both .ready and .off:
+                    // users can choose Transcribe/Translate before waking, and zero layout jump on return.
                     VoxtSegmentedControl(
                         options: [
                             VoxtSegmentOption(.transcribe, title: K("Transcribe")),
@@ -269,8 +249,16 @@ public struct KeyboardView: View {
                 }
             }
             captionArea
+                .animation(VoxtMotion.resolved(.spring(response: 0.28, dampingFraction: 0.86), reduceMotion: reduceMotion), value: captionTransitionKey)
         }
         .padding(.horizontal, VoxtSpacing.sp4)
+    }
+
+    private var captionTransitionKey: String {
+        if let s = model.dictionarySuggestion { return "dict:\(s.term)" }
+        if let l = model.learnedDictionaryTerm { return "learned:\(l)" }
+        if model.recoveryText != nil { return "recovery" }
+        return String(describing: model.caption)
     }
 
     private var heroOrb: some View {
@@ -559,30 +547,39 @@ public struct KeyboardView: View {
     }
 
     private var offStage: some View {
-        // Entire center voice area is one generous tap target to wake Voxt immediately.
+        // Serene, unified monochrome orb: tapping wakes Voxt once and automatically
+        // starts recording the instant the user returns to their app.
         Button {
             VoxtHaptics.mediumImpact()
             model.activateApp()
         } label: {
             VStack(spacing: 10) {
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 25, weight: .semibold))
-                    .foregroundStyle(theme.colors.textPrimary.color)
-                    .frame(width: 78, height: 78)
-                    .background(Circle().fill(theme.isDark ? Color(white: 0.14, opacity: 0.92) : Color.white.opacity(0.95)))
-                    .overlay(Circle().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.standard))
-                    .shadow(color: .black.opacity(theme.isDark ? 0.34 : 0.08), radius: 10, y: 4)
+                ZStack {
+                    Circle()
+                        .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.standard)
+                        .frame(width: 90, height: 90)
+                        .opacity(0.65)
 
-                Text(K("Tap anywhere here to wake Voxt"))
-                    .font(.system(size: 12.5, weight: .medium))
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 25, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .frame(width: 78, height: 78)
+                        .background(Circle().fill(theme.isDark ? Color(white: 0.14, opacity: 0.94) : Color.white.opacity(0.96)))
+                        .overlay(Circle().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+                        .shadow(color: .black.opacity(theme.isDark ? 0.30 : 0.08), radius: 10, y: 4)
+                }
+                .frame(width: 106, height: 106)
+
+                Text(K("Tap to speak · wakes Voxt"))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(theme.colors.textSecondary.color)
                     .multilineTextAlignment(.center)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
+                    .frame(minHeight: 26)
                     .padding(.horizontal, VoxtSpacing.sp5)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -631,7 +628,7 @@ public struct KeyboardView: View {
         return base
     }
 
-    // MARK: - Bottom Compact Utility Dock (Circular Auxiliary Keys + Mini Rounded Space Pill)
+    // MARK: - Minimalist Corner Utility Dock (Globe on Left, Delete + Return on Right)
 
     private var dock: some View {
         let returnLabel = returnKeyTitle ?? K("Return")
@@ -661,15 +658,7 @@ public struct KeyboardView: View {
                     #endif
                 }
 
-                Spacer(minLength: 4)
-
-                VoxtDockKey(style: .standard, width: 128, height: keySize, isCapsule: true, accessibilityLabel: K("space"), action: { model.type(" ") }) {
-                    Text(K("space"))
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                }
-
-                Spacer(minLength: 4)
+                Spacer(minLength: 16)
 
                 HStack(spacing: 8) {
                     VoxtRepeatingDockKey(width: keySize, height: keySize, isCapsule: true, accessibilityLabel: K("Delete"), action: model.deleteBackward)

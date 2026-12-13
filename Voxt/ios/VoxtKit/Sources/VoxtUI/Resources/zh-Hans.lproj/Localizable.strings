@@ -187,7 +187,7 @@
 "Version" = "版本";
 "Search languages" = "搜索语言";
 "Discard?" = "放弃？";
-"Keyboard awake — switch back to speak" = "键盘已唤醒，切回原 App 即可说话";
+"Keyboard awake — switch back to speak" = "已就绪，切回原 App 即自动开始录音";
 "Dismiss" = "知道了";
 "Live preview" = "实时字幕";
 "Developer options" = "开发者选项";

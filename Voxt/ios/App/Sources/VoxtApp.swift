@@ -19,6 +19,7 @@ struct VoxtApp: App {
             if phase == .active {
                 Task { await model.readyKeyboard() } // the keyboard then works in other apps
             } else {
+                model.keyboardJustWoken = false
                 model.saveNow() // settings typed just before leaving
             }
             // Keep active Voice screen recordings running across screen lock / background
