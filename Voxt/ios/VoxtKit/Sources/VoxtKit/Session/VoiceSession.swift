@@ -302,12 +302,19 @@ public final class VoiceSession: ObservableObject {
             try? env.takes?.mark(take, .recording, feature: feature, source: takeSource, turns: turns)
         }
         let snapshot = settings()
-        env.diagnostics.record(.session, "session.stop", durationMs: Int(recording.duration * 1000), fields: [
+        let recordMs = Int(recording.duration * 1000)
+        env.diagnostics.record(.session, "session.stop", durationMs: recordMs, fields: [
             "feature": feature.rawValue,
             "samples": "\(recording.samples.count)",
             "streaming": activeLiveStream != nil && !streamBroken ? "true" : "false",
             "partial": stopPartial,
         ])
+        if env.diagnostics.currentConfig().enabled {
+            var captureFields = DiagnosticsLog.analyzeRawAudio(recording.samples)
+            captureFields["engine"] = snapshot.speech.engine.rawValue
+            env.diagnostics.record(.audio, "audio.capture", durationMs: recordMs, fields: captureFields)
+            env.diagnostics.saveRawAudioSnapshot(samples: recording.samples)
+        }
         // Stop-time HeadStart: overlap ASR finalization with speculative LLM cleanup when we already have a partial.
         if let activeSpeculative,
            feature == .transcribe,
@@ -355,7 +362,9 @@ public final class VoiceSession: ObservableObject {
                 return
             }
             let text: String?
+            let stopClock = ContinuousClock.now
             let asrStart = ContinuousClock.now
+            var usedPath = "batch"
             do {
                 guard let audio = box.recording else {
                     speculative?.cancelAll()
@@ -365,10 +374,12 @@ public final class VoiceSession: ObservableObject {
                 if let liveStream {
                     if let streamed = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent) {
                         text = streamed
+                        usedPath = "stream"
                     } else if !Task.isCancelled {
                         self.env.diagnostics.record(.asr, "asr.stream.fallback", fields: ["reason": "empty_or_error"])
                         // Seamless fallback to full saved recording so no audio is ever lost.
                         text = await self.transcribe(recording: audio, settings: snapshot)
+                        usedPath = "batch_fallback"
                     } else {
                         text = nil
                     }
@@ -384,11 +395,12 @@ public final class VoiceSession: ObservableObject {
                             + asrStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
             self.env.diagnostics.record(.asr, "asr.done", durationMs: asrMs, fields: [
                 "engine": snapshot.speech.engine.rawValue,
+                "path": usedPath,
                 "speech": text,
             ])
             self.speech = text
             self.state = .composing
-            await self.compose(speech: text, settings: snapshot, speculative: speculative)
+            await self.compose(speech: text, settings: snapshot, speculative: speculative, path: usedPath, asrMs: asrMs, stopClock: stopClock)
         }
     }
 
@@ -655,6 +667,10 @@ public final class VoiceSession: ObservableObject {
                 try await stream.append(audio.samples[sent...])
             }
             let text = try await stream.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+            if let rep = stream.latestAudioReport {
+                let dspMs = rep.processMs.map { Int($0.rounded()) }
+                env.diagnostics.record(.audio, "audio.dsp", durationMs: dspMs, fields: rep.diagnosticFields(path: "stream"))
+            }
             return text.isEmpty ? nil : text
         } catch {
             await stream.cancel()
@@ -683,17 +699,26 @@ public final class VoiceSession: ObservableObject {
     private func cleanForSpeech(_ recording: Recording) async -> Recording {
         guard !recording.samples.isEmpty else { return recording }
         let pcm = WAV.encodePCM16(recording.samples[...])
+        let start = ContinuousClock.now
         do {
             let res = try await env.core.cleanAudio(AudioCleanRequest(
                 pcmBase64: pcm.base64EncodedString(),
                 sampleRate: Recording.sampleRate
             ))
+            let elapsedMs = Int(start.duration(to: ContinuousClock.now).components.seconds * 1000
+                                + start.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+            env.diagnostics.record(.audio, "audio.dsp", durationMs: elapsedMs, fields: res.report.diagnosticFields(path: "batch"))
             guard let outData = Data(base64Encoded: res.pcmBase64), !outData.isEmpty else {
                 return recording
             }
             let samples = WAV.decodePCM16(outData)
-            return samples.isEmpty ? recording : Recording(samples: samples)
+            if !samples.isEmpty {
+                env.diagnostics.saveCleanedAudioSnapshot(samples: samples)
+                return Recording(samples: samples)
+            }
+            return recording
         } catch {
+            env.diagnostics.record(.audio, "audio.dsp.error", fields: ["err": error.localizedDescription])
             return recording
         }
     }
@@ -734,7 +759,14 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
-    private func compose(speech text: String, settings: AppSettings, speculative: SpeculativeCleaner? = nil) async {
+    private func compose(
+        speech text: String,
+        settings: AppSettings,
+        speculative: SpeculativeCleaner? = nil,
+        path: String = "batch",
+        asrMs: Int? = nil,
+        stopClock: ContinuousClock.Instant? = nil
+    ) async {
         let request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
         let llmStart = ContinuousClock.now
         do {
@@ -763,6 +795,22 @@ public final class VoiceSession: ObservableObject {
                 "result": answer.text,
                 "prompt": request.feature.prompt ?? "",
             ])
+            if let stopClock {
+                let stopToDoneMs = Int(stopClock.duration(to: ContinuousClock.now).components.seconds * 1000
+                                       + stopClock.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+                var summary: [String: String] = [
+                    "path": path,
+                    "llmMs": "\(llmMs)",
+                    "stopToDoneMs": "\(stopToDoneMs)",
+                    "headStart": usedHeadStart ? "hit" : "miss",
+                    "inChars": "\(text.count)",
+                    "outChars": "\(answer.text.count)",
+                ]
+                if let asrMs {
+                    summary["asrMs"] = "\(asrMs)"
+                }
+                env.diagnostics.record(.session, "session.summary", durationMs: stopToDoneMs, fields: summary)
+            }
             result = answer.text
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""

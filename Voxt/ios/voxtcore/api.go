@@ -16,6 +16,7 @@ package voxtcore
 
 import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -143,10 +144,11 @@ type SpeechPreset struct {
 
 // SpeechResult is the recognised text.
 type SpeechResult struct {
-	Text          string `json:"text"`
-	Language      string `json:"language,omitempty"`
-	Model         string `json:"model,omitempty"`
-	LatencyMillis int64  `json:"latencyMillis"`
+	Text          string              `json:"text"`
+	Language      string              `json:"language,omitempty"`
+	Model         string              `json:"model,omitempty"`
+	LatencyMillis int64               `json:"latencyMillis"`
+	AudioReport   *dsp.AdaptiveReport `json:"audioReport,omitempty"`
 }
 
 // Preset is a language model service the settings offer.

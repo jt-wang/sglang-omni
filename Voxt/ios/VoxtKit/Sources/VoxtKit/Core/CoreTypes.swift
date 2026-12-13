@@ -187,6 +187,21 @@ public struct SpeechResult: Codable, Equatable, Sendable {
     public var language: String?
     public var model: String?
     public var latencyMillis: Int
+    public var audioReport: AudioCleanReport?
+
+    public init(
+        text: String,
+        language: String? = nil,
+        model: String? = nil,
+        latencyMillis: Int = 0,
+        audioReport: AudioCleanReport? = nil
+    ) {
+        self.text = text
+        self.language = language
+        self.model = model
+        self.latencyMillis = latencyMillis
+        self.audioReport = audioReport
+    }
 }
 
 /// A language model service the settings offer.
@@ -340,41 +355,141 @@ public struct AudioCleanRequest: Codable, Equatable, Sendable {
 /// Acoustic metrics reported by the shared Go audio front-end.
 public struct AudioCleanReport: Codable, Equatable, Sendable {
     public var highPassHz: Double
+    public var preFloorDB: Double?
+    public var preSpeechDB: Double?
+    public var preSNRDB: Double?
     public var floorDB: Double
     public var speechDB: Double
+    public var postSNRDB: Double?
     public var peakDB: Double
     public var gainDB: Double
     public var maxUpGainDB: Double
+    public var gainCapReason: String?
     public var limited: Int
     public var clipped: Int
     public var denoiseWetMix: Double?
     public var denoiseBypassed: Bool?
+    public var denoiseTrigger: String?
     public var vadSidechain: Bool?
+    public var vadSuppressed: Bool?
+    public var processMs: Double?
+    public var audioMs: Int?
+    public var rtf: Double?
+    public var activeSpeechRatio: Double?
+    public var streaming: Bool?
 
     public init(
         highPassHz: Double = 95,
+        preFloorDB: Double? = nil,
+        preSpeechDB: Double? = nil,
+        preSNRDB: Double? = nil,
         floorDB: Double = -120,
         speechDB: Double = -120,
+        postSNRDB: Double? = nil,
         peakDB: Double = -120,
         gainDB: Double = 0,
         maxUpGainDB: Double = 0,
+        gainCapReason: String? = nil,
         limited: Int = 0,
         clipped: Int = 0,
         denoiseWetMix: Double? = nil,
         denoiseBypassed: Bool? = nil,
-        vadSidechain: Bool? = nil
+        denoiseTrigger: String? = nil,
+        vadSidechain: Bool? = nil,
+        vadSuppressed: Bool? = nil,
+        processMs: Double? = nil,
+        audioMs: Int? = nil,
+        rtf: Double? = nil,
+        activeSpeechRatio: Double? = nil,
+        streaming: Bool? = nil
     ) {
         self.highPassHz = highPassHz
+        self.preFloorDB = preFloorDB
+        self.preSpeechDB = preSpeechDB
+        self.preSNRDB = preSNRDB
         self.floorDB = floorDB
         self.speechDB = speechDB
+        self.postSNRDB = postSNRDB
         self.peakDB = peakDB
         self.gainDB = gainDB
         self.maxUpGainDB = maxUpGainDB
+        self.gainCapReason = gainCapReason
         self.limited = limited
         self.clipped = clipped
         self.denoiseWetMix = denoiseWetMix
         self.denoiseBypassed = denoiseBypassed
+        self.denoiseTrigger = denoiseTrigger
         self.vadSidechain = vadSidechain
+        self.vadSuppressed = vadSuppressed
+        self.processMs = processMs
+        self.audioMs = audioMs
+        self.rtf = rtf
+        self.activeSpeechRatio = activeSpeechRatio
+        self.streaming = streaming
+    }
+
+    /// Formats structured acoustic fields for `DiagnosticsLog` (`audio.dsp`).
+    public func diagnosticFields(path: String) -> [String: String] {
+        func f1(_ v: Double) -> String { String(format: "%.1f", v) }
+        func f2(_ v: Double) -> String { String(format: "%.2f", v) }
+        var out: [String: String] = [
+            "path": path,
+            "hpfHz": f1(highPassHz),
+            "postFloorDB": f1(floorDB),
+            "speechDB": f1(speechDB),
+            "peakDB": f1(peakDB),
+            "gainDB": String(format: "%+.1f", gainDB),
+            "maxUpDB": f1(maxUpGainDB),
+            "limited": "\(limited)",
+            "clipped": "\(clipped)",
+        ]
+        if let preFloorDB {
+            out["preFloorDB"] = f1(preFloorDB)
+            out["noiseDropDB"] = String(format: "%+.1f", preFloorDB - floorDB)
+        }
+        if let preSpeechDB {
+            out["preSpeechDB"] = f1(preSpeechDB)
+        }
+        if let preSNRDB {
+            out["preSNRDB"] = f1(preSNRDB)
+        }
+        if let postSNRDB {
+            out["postSNRDB"] = f1(postSNRDB)
+            if let preSNRDB {
+                out["snrGainDB"] = String(format: "%+.1f", postSNRDB - preSNRDB)
+            }
+        }
+        if let gainCapReason, !gainCapReason.isEmpty {
+            out["gainCap"] = gainCapReason
+        }
+        if let denoiseBypassed {
+            out["bypassed"] = denoiseBypassed ? "true" : "false"
+        }
+        if let denoiseTrigger, !denoiseTrigger.isEmpty {
+            out["trigger"] = denoiseTrigger
+        }
+        if let denoiseWetMix {
+            out["wetMix"] = f2(denoiseWetMix)
+        }
+        if let vadSidechain {
+            out["vadSidechain"] = vadSidechain ? "true" : "false"
+        }
+        if let vadSuppressed, vadSuppressed {
+            out["vadSuppressed"] = "true"
+        }
+        if let processMs {
+            out["dspMs"] = f1(processMs)
+        }
+        if let audioMs {
+            out["audioMs"] = "\(audioMs)"
+        }
+        if let rtf {
+            out["rtf"] = String(format: "%.3f", rtf)
+        }
+        if let activeSpeechRatio {
+            out["activeSpeechPct"] = "\(Int((activeSpeechRatio * 100).rounded()))%"
+        }
+        return out
     }
 }
 

@@ -28,10 +28,12 @@ public protocol StreamingSpeechSession: Sendable {
     func append(_ samples: ArraySlice<Float>) async throws
     func finish() async throws -> String
     func cancel() async
+    var latestAudioReport: AudioCleanReport? { get }
 }
 
 public extension StreamingSpeechSession {
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {}
+    var latestAudioReport: AudioCleanReport? { nil }
 }
 
 /// Optional live-streaming capability on a `SpeechEngine`. When `startStreaming`
@@ -723,6 +725,11 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
     private let lock = NSLock()
     private var onPartial: (@Sendable (String) -> Void)?
     private var lastPartial = ""
+    private var audioReport: AudioCleanReport?
+
+    var latestAudioReport: AudioCleanReport? {
+        lock.withLock { audioReport }
+    }
 
     init(core: CoreService, streamID: String) {
         self.core = core
@@ -753,6 +760,7 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
 
     func finish() async throws -> String {
         let res = try await core.streamFinish(StreamFinishRequest(streamID: streamID))
+        lock.withLock { audioReport = res.audioReport }
         let text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             throw SpeechError.noSpeech

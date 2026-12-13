@@ -14,6 +14,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -94,6 +95,8 @@ var sharedHTTPClient = &http.Client{
 
 type activeStream struct {
 	stream   asr.Stream
+	fe       *dsp.AdaptiveFrontEnd
+	feMu     sync.Mutex
 	cancel   context.CancelFunc
 	done     chan struct{}
 	mu       sync.Mutex
@@ -228,6 +231,7 @@ func (c *Calls) streamStart(ctx context.Context, req StreamStartRequest) (Stream
 	id := "s" + strconv.FormatUint(nextStreamSeq.Add(1), 10)
 	as := &activeStream{
 		stream: s,
+		fe:     dsp.NewAdaptiveFrontEnd(asr.SampleRate, dsp.AdaptiveDefaults()),
 		cancel: streamCancel,
 		done:   make(chan struct{}),
 	}
@@ -254,8 +258,13 @@ func (c *Calls) streamPush(req StreamPushRequest) (StreamPushResult, error) {
 		return StreamPushResult{}, &Error{Code: CodeParams, Message: err.Error()}
 	}
 	if len(pcm) > 0 {
-		if err := as.stream.Send(pcm); err != nil {
-			return StreamPushResult{}, speechError{err}
+		as.feMu.Lock()
+		cleaned := as.fe.Process(pcm)
+		as.feMu.Unlock()
+		if len(cleaned) > 0 {
+			if err := as.stream.Send(cleaned); err != nil {
+				return StreamPushResult{}, speechError{err}
+			}
 		}
 	}
 	return StreamPushResult{BytesSent: len(pcm), Partial: as.latestPartial()}, nil
@@ -272,8 +281,24 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 	defer func() {
 		as.stream.Close()
 		as.cancel()
+		as.feMu.Lock()
+		if as.fe != nil {
+			as.fe.Close()
+		}
+		as.feMu.Unlock()
 	}()
 	start := time.Now()
+	as.feMu.Lock()
+	var tail []byte
+	var audioRep dsp.AdaptiveReport
+	if as.fe != nil {
+		tail = as.fe.Flush()
+		audioRep = as.fe.Report()
+	}
+	as.feMu.Unlock()
+	if len(tail) > 0 {
+		_ = as.stream.Send(tail)
+	}
 	finishErr := as.stream.Finish()
 	select {
 	case <-as.done:
@@ -295,12 +320,14 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 			Language:      finalRes.Lang,
 			Model:         finalRes.Model,
 			LatencyMillis: time.Since(start).Milliseconds(),
+			AudioReport:   &audioRep,
 		}, nil
 	}
 	if salvaged := as.salvagedText(); salvaged != "" {
 		return SpeechResult{
 			Text:          salvaged,
 			LatencyMillis: time.Since(start).Milliseconds(),
+			AudioReport:   &audioRep,
 		}, nil
 	}
 	if finalErr != nil {
@@ -323,5 +350,10 @@ func (c *Calls) streamCancel(req StreamCancelRequest) StreamCancelResult {
 	as.stream.Close()
 	as.cancel()
 	<-as.done
+	as.feMu.Lock()
+	if as.fe != nil {
+		as.fe.Close()
+	}
+	as.feMu.Unlock()
 	return StreamCancelResult{Closed: true}
 }

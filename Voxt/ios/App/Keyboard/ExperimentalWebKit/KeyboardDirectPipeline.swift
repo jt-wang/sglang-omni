@@ -79,7 +79,14 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 self.inFlight?.cancel()
                 self.inFlight = Task {
                     do {
+                        let audioDetail = Self.analyzePCM16Summary(pcm16, sampleRate: 16_000)
                         let trimmedPCM = Self.trimSilencePCM16(pcm16, sampleRate: 16_000)
+                        let rawDurMs = (pcm16.count / 2) * 1000 / 16_000
+                        let trimDurMs = (trimmedPCM.count / 2) * 1000 / 16_000
+                        channelRef?.appendKeyboardDiagnostic(
+                            event: "kb.webkit.audio",
+                            detail: "\(audioDetail) rawMs=\(rawDurMs) trimMs=\(trimDurMs)"
+                        )
                         let wav = Self.wrapWAV(pcm16: trimmedPCM, sampleRate: 16_000)
                         let wavKB = max(1, wav.count / 1024)
 
@@ -183,6 +190,38 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             return nil
         }
         return String(data: data, encoding: .utf8)
+    }
+
+    // MARK: - PCM16 Acoustic Summary & Silence Trimming
+
+    private static func analyzePCM16Summary(_ pcm16: Data, sampleRate: Int) -> String {
+        let totalSamples = pcm16.count / 2
+        guard totalSamples > 0, sampleRate > 0 else { return "samples=0" }
+        let frameSamples = max(sampleRate / 50, 1) // 20 ms
+        let frameCount = max(totalSamples / frameSamples, 1)
+        var frameDBs: [Double] = []
+        frameDBs.reserveCapacity(frameCount)
+        var clipped = 0
+        pcm16.withUnsafeBytes { raw in
+            let ptr = raw.bindMemory(to: Int16.self)
+            for f in 0..<frameCount {
+                let s = f * frameSamples
+                let e = min(s + frameSamples, totalSamples)
+                var sq = 0.0
+                for i in s..<e {
+                    let v = Double(Int16(littleEndian: ptr[i])) / 32768.0
+                    sq += v * v
+                    if abs(v) >= 0.99 { clipped += 1 }
+                }
+                let r = sqrt(sq / Double(max(e - s, 1)))
+                frameDBs.append(r > 0 ? max(20.0 * log10(r), -120.0) : -120.0)
+            }
+        }
+        let sorted = frameDBs.sorted()
+        let p10 = sorted[min(max(Int((Double(sorted.count - 1) * 0.10).rounded()), 0), sorted.count - 1)]
+        let p90 = sorted[min(max(Int((Double(sorted.count - 1) * 0.90).rounded()), 0), sorted.count - 1)]
+        let snr = max(0.0, p90 - p10)
+        return String(format: "p10FloorDB=%.1f p90SpeechDB=%.1f estSNRDB=%.1f clipped=%d", p10, p90, snr, clipped)
     }
 
     // MARK: - Silence Trimming & WAV Encoding

@@ -126,11 +126,98 @@ struct DiagnosticsLogTests {
         let names = Set(log.events().map(\.name))
         #expect(names.contains("session.start"))
         #expect(names.contains("session.stop"))
+        #expect(names.contains("audio.capture"))
+        #expect(names.contains("audio.dsp"))
         #expect(names.contains("asr.done"))
         #expect(names.contains("llm.done"))
+        #expect(names.contains("session.summary"))
 
         let report = log.exportReport(appVersion: "2.0.0 (37)", osVersion: "iOS", speechEngine: "onDevice", llmPreset: "openai")
         #expect(!report.contains("raw spoken words"), "default diagnostics mode must never leak transcript text")
         #expect(!report.contains("Polished text"), "default diagnostics mode must never leak cleaned text")
+    }
+
+    @Test func analyzeRawAudioAndAudioCleanReportFormatDiagnosticFields() {
+        // 1 s quiet lead + 1 s whispered speech (~ -35 dBFS) at 16 kHz
+        let n = 16_000
+        var samples = [Float](repeating: 0, count: n * 2)
+        for i in 0..<(n * 2) {
+            samples[i] = 0.001 * sin(Float(i) * 0.13) // ~ -63 dBFS floor
+        }
+        for i in n..<(n * 2) {
+            samples[i] += 0.015 * sin(Float(i) * 0.09) // ~ -39 dBFS quiet speech
+        }
+        let capture = DiagnosticsLog.analyzeRawAudio(samples, sampleRate: 16_000)
+        #expect(capture["durMs"] == "2000")
+        #expect(capture["p10FloorDB"] != nil)
+        #expect(capture["p90SpeechDB"] != nil)
+        #expect(capture["estSNRDB"] != nil)
+        #expect(capture["silencePct"] != nil)
+        #expect(capture["clipped"] == "0")
+
+        let rep = AudioCleanReport(
+            highPassHz: 95,
+            preFloorDB: -28.0,
+            preSpeechDB: -22.0,
+            preSNRDB: 6.0,
+            floorDB: -36.5,
+            speechDB: -24.0,
+            postSNRDB: 12.5,
+            peakDB: -8.0,
+            gainDB: 1.5,
+            maxUpGainDB: 1.5,
+            gainCapReason: "residualNoiseCap",
+            limited: 2,
+            clipped: 0,
+            denoiseWetMix: 0.50,
+            denoiseBypassed: false,
+            denoiseTrigger: "floor+snr",
+            vadSidechain: true,
+            vadSuppressed: false,
+            processMs: 42.3,
+            audioMs: 2000,
+            rtf: 0.021,
+            activeSpeechRatio: 0.48,
+            streaming: true
+        )
+        let fields = rep.diagnosticFields(path: "stream")
+        #expect(fields["path"] == "stream")
+        #expect(fields["preFloorDB"] == "-28.0")
+        #expect(fields["postFloorDB"] == "-36.5")
+        #expect(fields["noiseDropDB"] == "+8.5")
+        #expect(fields["snrGainDB"] == "+6.5")
+        #expect(fields["trigger"] == "floor+snr")
+        #expect(fields["wetMix"] == "0.50")
+        #expect(fields["gainCap"] == "residualNoiseCap")
+        #expect(fields["rtf"] == "0.021")
+        #expect(fields["activeSpeechPct"] == "48%")
+    }
+
+    @Test func optInAudioComparisonSnapshotsAreGatedAndPurgedOnClearOrDisable() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-audio-cmp-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let log = DiagnosticsLog(maxEvents: 20, audioComparisonDir: dir)
+        let samples = [Float](repeating: 0.1, count: 1600)
+
+        // Default off: never writes audio files.
+        log.setConfig(DiagnosticsConfig(enabled: true, includeAudioDiagnostics: false))
+        log.saveRawAudioSnapshot(samples: samples)
+        #expect(log.latestAudioComparison() == nil)
+
+        // Opt-in enabled: writes raw and cleaned WAVs.
+        log.setConfig(DiagnosticsConfig(enabled: true, includeAudioDiagnostics: true))
+        log.saveRawAudioSnapshot(samples: samples)
+        log.saveCleanedAudioSnapshot(samples: samples)
+        let cmp = log.latestAudioComparison()
+        #expect(cmp != nil)
+        #expect(cmp?.cleanedURL != nil)
+        #expect(FileManager.default.fileExists(atPath: cmp!.rawURL.path))
+        #expect(FileManager.default.fileExists(atPath: cmp!.cleanedURL!.path))
+
+        // Disabling audio diagnostics immediately purges files from disk.
+        log.setConfig(DiagnosticsConfig(enabled: true, includeAudioDiagnostics: false))
+        #expect(log.latestAudioComparison() == nil)
+        #expect(!FileManager.default.fileExists(atPath: cmp!.rawURL.path))
     }
 }

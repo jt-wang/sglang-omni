@@ -92,22 +92,35 @@ func (c AdaptiveConfig) WetForFloor(floorDB float64) float64 {
 // background noise receive automatic GTCRN denoising, while clean speech and
 // quiet-room whispers bypass GTCRN completely.
 func (c AdaptiveConfig) WetForSignal(floorDB, snrDB float64) float64 {
+	wet, _ := c.WetAndTrigger(floorDB, snrDB)
+	return wet
+}
+
+// WetAndTrigger computes the Observation Addition wet blend factor in [0, MaxWet]
+// along with a diagnostic trigger tag ("bypass", "floor", "snr", or "floor+snr").
+func (c AdaptiveConfig) WetAndTrigger(floorDB, snrDB float64) (float64, string) {
 	c = c.Resolved()
-	wet := c.WetForFloor(floorDB)
-	if math.IsNaN(floorDB) || math.IsNaN(snrDB) || floorDB <= c.MinSNRGateFloorDB {
-		return wet
-	}
-	if snrDB >= c.BypassSNRDB {
-		return wet
-	}
+	wetFloor := c.WetForFloor(floorDB)
 	var wetSNR float64
-	if snrDB <= c.FullNoiseSNRDB {
-		wetSNR = c.MaxWet
-	} else {
-		t := (c.BypassSNRDB - snrDB) / (c.BypassSNRDB - c.FullNoiseSNRDB)
-		wetSNR = c.MaxWet * t
+	if !math.IsNaN(floorDB) && !math.IsNaN(snrDB) && floorDB > c.MinSNRGateFloorDB && snrDB < c.BypassSNRDB {
+		if snrDB <= c.FullNoiseSNRDB {
+			wetSNR = c.MaxWet
+		} else {
+			t := (c.BypassSNRDB - snrDB) / (c.BypassSNRDB - c.FullNoiseSNRDB)
+			wetSNR = c.MaxWet * t
+		}
 	}
-	return max(wet, wetSNR)
+	wet := max(wetFloor, wetSNR)
+	switch {
+	case wetFloor > 0 && wetSNR > 0:
+		return wet, "floor+snr"
+	case wetFloor > 0:
+		return wet, "floor"
+	case wetSNR > 0:
+		return wet, "snr"
+	default:
+		return 0, "bypass"
+	}
 }
 
 // AdaptiveReport records what the adaptive GTCRN stage decided and applied.
@@ -116,6 +129,7 @@ type AdaptiveReport struct {
 	SNRDB        float64 `json:"snrDB"`
 	WetMix       float64 `json:"wetMix"`
 	Bypassed     bool    `json:"bypassed"`
+	Trigger      string  `json:"trigger,omitempty"`
 	VADSidechain bool    `json:"vadSidechain"`
 }
 
@@ -191,13 +205,14 @@ func ProcessSplitPCM16(pcm []byte, cfg AdaptiveConfig) (asrPCM, vadPCM []byte, r
 	if p90DB <= -55 {
 		effectiveSNR = cfg.BypassSNRDB
 	}
-	wet := cfg.WetForSignal(floorDB, effectiveSNR)
+	wet, trigger := cfg.WetAndTrigger(floorDB, effectiveSNR)
 	useVADSidechain := floorDB > cfg.VADSidechainFloorDB || wet >= 0.15
 	rep = AdaptiveReport{
 		FloorDB:      floorDB,
 		SNRDB:        snrDB,
 		WetMix:       wet,
 		Bypassed:     wet == 0 && !useVADSidechain,
+		Trigger:      trigger,
 		VADSidechain: useVADSidechain,
 	}
 	if rep.Bypassed {

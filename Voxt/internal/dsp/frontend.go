@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp/gtcrn"
 )
@@ -159,17 +160,29 @@ func (p AdaptiveParams) GainFor(speechDB, floorDB, peakDB float64) float64 {
 
 // AdaptiveReport summarizes what AdaptiveFrontEnd measured and applied.
 type AdaptiveReport struct {
-	HighPassHz      float64 `json:"highPassHz"`
-	FloorDB         float64 `json:"floorDB"`
-	SpeechDB        float64 `json:"speechDB"`
-	PeakDB          float64 `json:"peakDB"`
-	GainDB          float64 `json:"gainDB"`
-	MaxUpGainDB     float64 `json:"maxUpGainDB"`
-	Limited         int     `json:"limited"`
-	Clipped         int     `json:"clipped"`
-	DenoiseWetMix   float64 `json:"denoiseWetMix"`
-	DenoiseBypassed bool    `json:"denoiseBypassed"`
-	VADSidechain    bool    `json:"vadSidechain"`
+	HighPassHz        float64 `json:"highPassHz"`
+	PreFloorDB        float64 `json:"preFloorDB"`
+	PreSpeechDB       float64 `json:"preSpeechDB"`
+	PreSNRDB          float64 `json:"preSNRDB"`
+	FloorDB           float64 `json:"floorDB"`
+	SpeechDB          float64 `json:"speechDB"`
+	PostSNRDB         float64 `json:"postSNRDB"`
+	PeakDB            float64 `json:"peakDB"`
+	GainDB            float64 `json:"gainDB"`
+	MaxUpGainDB       float64 `json:"maxUpGainDB"`
+	GainCapReason     string  `json:"gainCapReason,omitempty"`
+	Limited           int     `json:"limited"`
+	Clipped           int     `json:"clipped"`
+	DenoiseWetMix     float64 `json:"denoiseWetMix"`
+	DenoiseBypassed   bool    `json:"denoiseBypassed"`
+	DenoiseTrigger    string  `json:"denoiseTrigger,omitempty"`
+	VADSidechain      bool    `json:"vadSidechain"`
+	VADSuppressed     bool    `json:"vadSuppressed,omitempty"`
+	ProcessMs         float64 `json:"processMs,omitempty"`
+	AudioMs           int     `json:"audioMs,omitempty"`
+	RTF               float64 `json:"rtf,omitempty"`
+	ActiveSpeechRatio float64 `json:"activeSpeechRatio,omitempty"`
+	Streaming         bool    `json:"streaming,omitempty"`
 }
 
 const (
@@ -217,23 +230,19 @@ func percentileSorted(sorted []float64, pct float64) float64 {
 	return sorted[idx]
 }
 
-// estimateSpeechAndFloor analyzes 20 ms frames of HPF-filtered PCM16 and
-// returns the ambient floor (10th percentile), active speech RMS, and 99th-
-// percentile peak. Works reliably for both loud noisy cabins and very quiet
-// whispered speech (-38..-22 dBFS).
-func estimateSpeechAndFloor(hpPCM []byte, rate int) (floorDB, speechDB, peakDBVal float64) {
+func estimateSpeechAndFloorWithRatio(hpPCM []byte, rate int) (floorDB, speechDB, peakDBVal, activeRatio float64) {
 	frameSamples := max(rate*adaptiveFrameMS/1000, 1)
 	fb := frameSamples * 2
 	nFrames := len(hpPCM) / fb
 	if nFrames == 0 {
 		if len(hpPCM) < 2 {
-			return minDB, minDB, minDB
+			return minDB, minDB, minDB, 0
 		}
 		rms, pk := frameStatsPCM16(hpPCM)
 		if rms <= adaptiveMinSpeechDB {
-			return rms, minDB, minDB
+			return rms, minDB, minDB, 0
 		}
-		return rms, rms, pk
+		return rms, rms, pk, 1
 	}
 
 	levels := make([]float64, 0, nFrames)
@@ -267,12 +276,24 @@ func estimateSpeechAndFloor(hpPCM []byte, rate int) (floorDB, speechDB, peakDBVa
 		}
 	}
 
+	if len(levels) > 0 {
+		activeRatio = float64(len(speechPeaks)) / float64(len(levels))
+	}
 	if len(speechPeaks) < adaptiveMinFrames {
-		return floorDB, minDB, minDB
+		return floorDB, minDB, minDB, activeRatio
 	}
 	slices.Sort(speechPeaks)
 	speechDB = powerDB(speechPow / float64(len(speechPeaks)))
 	peakDBVal = percentileSorted(speechPeaks, speechPercentile)
+	return floorDB, speechDB, peakDBVal, activeRatio
+}
+
+// estimateSpeechAndFloor analyzes 20 ms frames of HPF-filtered PCM16 and
+// returns the ambient floor (10th percentile), active speech RMS, and 99th-
+// percentile peak. Works reliably for both loud noisy cabins and very quiet
+// whispered speech (-38..-22 dBFS).
+func estimateSpeechAndFloor(hpPCM []byte, rate int) (floorDB, speechDB, peakDBVal float64) {
+	floorDB, speechDB, peakDBVal, _ = estimateSpeechAndFloorWithRatio(hpPCM, rate)
 	return floorDB, speechDB, peakDBVal
 }
 
@@ -288,6 +309,7 @@ func ProcessAdaptiveFile(pcm []byte, rate int, p AdaptiveParams) ([]byte, Adapti
 // the ASR bus (Observation Addition wet/dry blend) and the VAD sidechain bus
 // (full w=1.0 GTCRN when noisy, or the leveled signal when quiet/whispered).
 func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, vadPCM []byte, rep AdaptiveReport) {
+	started := time.Now()
 	if rate <= 0 {
 		rate = DefaultRate
 	}
@@ -295,14 +317,18 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 	hp := NewHighPass(rate, p.HighPassHz)
 	filtered := hp.Process(pcm)
 
-	preFloorDB, _, _ := estimateSpeechAndFloor(filtered, rate)
+	preFloorDB, preSpeechDB, _, activeRatio := estimateSpeechAndFloorWithRatio(filtered, rate)
+	_, _, preSNRDB := gtcrn.EstimateFloorAndSNRDB(filtered)
 
 	work := filtered
 	vadBus := filtered
 	denoiseBypassed := true
 	denoiseWet := 0.0
+	denoiseTrigger := "bypass"
 	vadSidechain := false
-	if !p.DenoiseOff && rate == gtcrn.SampleRate {
+	if p.DenoiseOff {
+		denoiseTrigger = "disabled"
+	} else if rate == gtcrn.SampleRate {
 		cfg := gtcrn.AdaptiveConfig{
 			BypassFloorDB:    p.DenoiseBypassFloorDB,
 			FullNoiseFloorDB: p.DenoiseFullFloorDB,
@@ -313,11 +339,16 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 			vadBus = vOut
 			denoiseWet = drep.WetMix
 			denoiseBypassed = drep.Bypassed
+			denoiseTrigger = drep.Trigger
 			vadSidechain = drep.VADSidechain
 		}
 	}
 
-	postFloorDB, speechDB, pkDB := estimateSpeechAndFloor(work, rate)
+	postFloorDB, speechDB, pkDB, postActiveRatio := estimateSpeechAndFloorWithRatio(work, rate)
+	if postActiveRatio > activeRatio {
+		activeRatio = postActiveRatio
+	}
+	vadSuppressed := false
 	// When GTCRN ran on a noisy signal, cross-check the full w=1.0 VAD sidechain:
 	// if the denoised speech bus contains no real speech (< -52 dBFS), treat the
 	// clip as pure noise and apply 0 dB gain (never pump denoised cabin/fan noise).
@@ -325,6 +356,7 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 		_, vadSpeechDB, _ := estimateSpeechAndFloor(vadBus, rate)
 		if vadSpeechDB <= -52.0 {
 			speechDB = minDB
+			vadSuppressed = true
 		}
 	}
 	// When GTCRN was active (including quiet/whispered speech in a noisy
@@ -336,30 +368,46 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 	if denoiseBypassed {
 		gateFloorDB = max(preFloorDB, postFloorDB)
 	}
-	maxUp := p.MaxUpGainForFloor(gateFloorDB)
+	floorMaxUp := p.MaxUpGainForFloor(gateFloorDB)
+	maxUp := floorMaxUp
+	residualCapped := false
 	if !denoiseBypassed {
 		// Residual noise ceiling: never lift denoised floor above NoisyFloorDB - 2 dB (-38 dBFS).
-		maxUp = min(maxUp, max(0, (p.NoisyFloorDB-2.0)-postFloorDB))
-	}
-	gainDB := p.GainFor(speechDB, gateFloorDB, pkDB)
-	if gainDB > maxUp {
-		gainDB = maxUp
-		if math.Abs(gainDB) < minGainDB {
-			gainDB = 0
+		resCap := max(0, (p.NoisyFloorDB-2.0)-postFloorDB)
+		if resCap < maxUp {
+			maxUp = resCap
+			residualCapped = true
 		}
 	}
-
-	rep = AdaptiveReport{
-		HighPassHz:      p.HighPassHz,
-		FloorDB:         postFloorDB,
-		SpeechDB:        speechDB,
-		PeakDB:          pkDB,
-		GainDB:          gainDB,
-		MaxUpGainDB:     maxUp,
-		Clipped:         hp.Clipped,
-		DenoiseWetMix:   denoiseWet,
-		DenoiseBypassed: denoiseBypassed,
-		VADSidechain:    vadSidechain,
+	gainDB := p.GainFor(speechDB, gateFloorDB, pkDB)
+	gainCapReason := "none"
+	switch {
+	case speechDB <= minDB || math.IsNaN(speechDB):
+		gainCapReason = "noSpeech"
+	case speechDB > p.LoudDB:
+		gainCapReason = "loudCut"
+	case speechDB < p.TargetDB:
+		wanted := p.TargetDB - speechDB
+		headroom := p.CeilingDB + p.LimitDB - pkDB
+		if gainDB > maxUp {
+			gainDB = maxUp
+			if math.Abs(gainDB) < minGainDB {
+				gainDB = 0
+			}
+			if residualCapped {
+				gainCapReason = "residualNoiseCap"
+			} else {
+				gainCapReason = "floorCap"
+			}
+		} else if headroom < wanted && headroom <= floorMaxUp {
+			gainCapReason = "headroom"
+		} else if floorMaxUp < wanted {
+			if residualCapped && maxUp <= floorMaxUp {
+				gainCapReason = "residualNoiseCap"
+			} else {
+				gainCapReason = "floorCap"
+			}
+		}
 	}
 
 	g := dbToGain(gainDB)
@@ -369,131 +417,43 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 	for i := range n {
 		put(out, i, lim.do(sample(work, i)*g))
 	}
-	rep.Limited = lim.n
+	_, _, postSNRDB := gtcrn.EstimateFloorAndSNRDB(out)
+	audioMs := 0
+	if rate > 0 {
+		audioMs = n * 1000 / rate
+	}
+	processMs := float64(time.Since(started).Microseconds()) / 1000.0
+	rtf := 0.0
+	if audioMs > 0 {
+		rtf = processMs / float64(audioMs)
+	}
+
+	rep = AdaptiveReport{
+		HighPassHz:        p.HighPassHz,
+		PreFloorDB:        preFloorDB,
+		PreSpeechDB:       preSpeechDB,
+		PreSNRDB:          preSNRDB,
+		FloorDB:           postFloorDB,
+		SpeechDB:          speechDB,
+		PostSNRDB:         postSNRDB,
+		PeakDB:            pkDB,
+		GainDB:            gainDB,
+		MaxUpGainDB:       maxUp,
+		GainCapReason:     gainCapReason,
+		Limited:           lim.n,
+		Clipped:           hp.Clipped,
+		DenoiseWetMix:     denoiseWet,
+		DenoiseBypassed:   denoiseBypassed,
+		DenoiseTrigger:    denoiseTrigger,
+		VADSidechain:      vadSidechain,
+		VADSuppressed:     vadSuppressed,
+		ProcessMs:         processMs,
+		AudioMs:           audioMs,
+		RTF:               rtf,
+		ActiveSpeechRatio: activeRatio,
+	}
 	if !vadSidechain {
 		vadBus = out
 	}
 	return out, vadBus, rep
-}
-
-// AdaptiveFrontEnd is the streaming counterpart of ProcessAdaptiveFile for
-// real-time chunk-by-chunk audio capture. Not safe for concurrent use.
-type AdaptiveFrontEnd struct {
-	p          AdaptiveParams
-	rate       int
-	frameBytes int
-	maxFrames  int
-	hp         *HighPass
-	lim        limiter
-	pend       []byte
-	winLevels  []float64
-	winPeaks   []float64
-	g          float64
-	want       float64
-	started    bool
-	rise       float64
-	fall       float64
-	fast       float64
-	rep        AdaptiveReport
-}
-
-// NewAdaptiveFrontEnd constructs a stateful streaming front-end for PCM16 mono.
-func NewAdaptiveFrontEnd(rate int, p AdaptiveParams) *AdaptiveFrontEnd {
-	if rate <= 0 {
-		rate = DefaultRate
-	}
-	p = p.Resolved()
-	frameSamples := max(rate*adaptiveFrameMS/1000, 1)
-	maxFrames := max(p.FloorWindowMS/adaptiveFrameMS, 5)
-	coef := func(ms float64) float64 { return 1 - math.Exp(-1000/(ms*float64(rate))) }
-	return &AdaptiveFrontEnd{
-		p:          p,
-		rate:       rate,
-		frameBytes: frameSamples * 2,
-		maxFrames:  maxFrames,
-		hp:         NewHighPass(rate, p.HighPassHz),
-		lim:        newLimiter(rate, p.CeilingDB, p.ReleaseMS),
-		rise:       coef(float64(p.RiseMS)),
-		fall:       coef(float64(p.FallMS)),
-		fast:       coef(15),
-		rep: AdaptiveReport{
-			HighPassHz: p.HighPassHz,
-			FloorDB:    minDB,
-			SpeechDB:   minDB,
-			PeakDB:     minDB,
-		},
-	}
-}
-
-// Process filters chunk with the 4th-order HPF, updates the sliding noise-floor
-// and speech estimators, smoothly applies noise-floor-gated gain, and peak-limits.
-func (f *AdaptiveFrontEnd) Process(chunk []byte) []byte {
-	filtered := f.hp.Process(chunk)
-	f.rep.Clipped = f.hp.Clipped
-
-	f.pend = append(f.pend, filtered...)
-	off := 0
-	for ; off+f.frameBytes <= len(f.pend); off += f.frameBytes {
-		rms, pk := frameStatsPCM16(f.pend[off : off+f.frameBytes])
-		f.winLevels = append(f.winLevels, rms)
-		f.winPeaks = append(f.winPeaks, pk)
-		if len(f.winLevels) > f.maxFrames {
-			f.winLevels = f.winLevels[1:]
-			f.winPeaks = f.winPeaks[1:]
-		}
-	}
-	f.pend = f.pend[:copy(f.pend, f.pend[off:])]
-
-	if len(f.winLevels) > 0 {
-		sorted := slices.Clone(f.winLevels)
-		slices.Sort(sorted)
-		floorDB := percentileSorted(sorted, adaptiveFloorPct)
-		thresh := max(floorDB+adaptiveFloorMargin, adaptiveMinSpeechDB)
-		var speechPow float64
-		var speechPeaks []float64
-		for i, lv := range f.winLevels {
-			if lv >= thresh {
-				speechPow += math.Pow(10, lv/10)
-				speechPeaks = append(speechPeaks, f.winPeaks[i])
-			}
-		}
-		f.rep.FloorDB = floorDB
-		f.rep.MaxUpGainDB = f.p.MaxUpGainForFloor(floorDB)
-		if len(speechPeaks) >= 2 {
-			slices.Sort(speechPeaks)
-			f.rep.SpeechDB = powerDB(speechPow / float64(len(speechPeaks)))
-			f.rep.PeakDB = percentileSorted(speechPeaks, speechPercentile)
-			f.want = f.p.GainFor(f.rep.SpeechDB, floorDB, f.rep.PeakDB)
-		} else {
-			// Hold down upward gain if floor rises into noisy regime.
-			f.want = min(f.want, f.rep.MaxUpGainDB)
-		}
-	}
-
-	fast := !f.started && f.rep.SpeechDB > minDB
-	if fast {
-		f.started = true
-	}
-
-	n := len(filtered) / 2
-	out := make([]byte, n*2)
-	for i := range n {
-		c := f.rise
-		switch {
-		case fast:
-			c = f.fast
-		case f.want < f.g:
-			c = f.fall
-		}
-		f.g += (f.want - f.g) * c
-		put(out, i, f.lim.do(sample(filtered, i)*dbToGain(f.g)))
-	}
-	f.rep.GainDB = f.g
-	f.rep.Limited = f.lim.n
-	return out
-}
-
-// Report returns the latest acoustic measurements and applied gain.
-func (f *AdaptiveFrontEnd) Report() AdaptiveReport {
-	return f.rep
 }

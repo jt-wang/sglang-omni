@@ -539,6 +539,27 @@ struct DiagnosticsSettings: View {
                     }
                     .accessibilityIdentifier("diagnostics.clear")
                 }
+
+                if model.settings.diagnostics.includeAudioDiagnostics,
+                   let comparison = DiagnosticsLog.shared.latestAudioComparison() {
+                    Section {
+                        ShareLink(item: comparison.rawURL) {
+                            VoxtSettingRow(title: L("Share last raw audio (WAV)"))
+                        }
+                        if let cleanedURL = comparison.cleanedURL {
+                            ShareLink(item: cleanedURL) {
+                                VoxtSettingRow(title: L("Share last denoised audio (WAV)"))
+                            }
+                        }
+                    } header: {
+                        VoxtSectionHeader(L("Last audio A/B snapshot"))
+                            .textCase(nil)
+                    } footer: {
+                        Text(L("Stored only in temporary memory on this iPhone and erased automatically when you clear logs or disable audio diagnostics."))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                }
             }
         }
         .voxtGroupedSurface()

@@ -226,3 +226,7 @@
 "In-keyboard mic (experimental)" = "In-keyboard mic (experimental)";
 "Experimental" = "Experimental";
 "Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable." = "Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable.";
+"Share last raw audio (WAV)" = "Share last raw audio (WAV)";
+"Share last denoised audio (WAV)" = "Share last denoised audio (WAV)";
+"Last audio A/B snapshot" = "Last audio A/B snapshot";
+"Stored only in temporary memory on this iPhone and erased automatically when you clear logs or disable audio diagnostics." = "Stored only in temporary memory on this iPhone and erased automatically when you clear logs or disable audio diagnostics.";

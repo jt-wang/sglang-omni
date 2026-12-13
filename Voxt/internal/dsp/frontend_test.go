@@ -319,3 +319,46 @@ func TestAdaptiveParamsGainCurve(t *testing.T) {
 		t.Fatalf("loud speech gain = %.2f, want -6", g)
 	}
 }
+
+func TestAdaptiveFrontEndStreamingEngagesGTCRNOnNoisySpeechAndFlushesExactLength(t *testing.T) {
+	clean := loadEvalWAV(t, "en-2.wav")
+	speech := scaleToRMS(clean, -22)
+	lead := DefaultRate
+	total := lead + len(speech)
+	cabin := scaleToRMS(makeCabinNoise(total, 505), -22) // 0 dB noisy cabin
+	buf := make([]float64, total)
+	copy(buf, cabin)
+	for i, v := range speech {
+		buf[lead+i] += v
+	}
+	pcm := floatsToPCM16(buf)
+
+	fe := NewAdaptiveFrontEnd(DefaultRate, AdaptiveDefaults())
+	defer fe.Close()
+	chunkBytes := DefaultRate / 5 * 2 // 200 ms chunks
+	var streamed []byte
+	for off := 0; off < len(pcm); off += chunkBytes {
+		streamed = append(streamed, fe.Process(pcm[off:min(off+chunkBytes, len(pcm))])...)
+	}
+	streamed = append(streamed, fe.Flush()...)
+	rep := fe.Report()
+	t.Logf("streaming noisy cabin: preFloor=%.1f postFloor=%.1f wet=%.2f trigger=%s gain=%+.1f cap=%s ms=%.1f rtf=%.3f",
+		rep.PreFloorDB, rep.FloorDB, rep.DenoiseWetMix, rep.DenoiseTrigger, rep.GainDB, rep.GainCapReason, rep.ProcessMs, rep.RTF)
+
+	if len(streamed) != len(pcm) {
+		t.Fatalf("streaming + flush length mismatch: got %d bytes, want %d", len(streamed), len(pcm))
+	}
+	if !rep.Streaming {
+		t.Fatalf("expected Streaming=true in report")
+	}
+	if rep.DenoiseBypassed || rep.DenoiseWetMix < 0.25 {
+		t.Fatalf("expected streaming GTCRN to engage on 0 dB noisy cabin, got bypassed=%v wet=%.2f trigger=%q",
+			rep.DenoiseBypassed, rep.DenoiseWetMix, rep.DenoiseTrigger)
+	}
+	if rep.FloorDB >= rep.PreFloorDB-1.5 {
+		t.Fatalf("expected streaming GTCRN to lower ambient floor >= 1.5 dB: pre=%.1f post=%.1f", rep.PreFloorDB, rep.FloorDB)
+	}
+	if rep.AudioMs <= 0 || rep.ProcessMs <= 0 {
+		t.Fatalf("expected positive AudioMs and ProcessMs, got audioMs=%d processMs=%.3f", rep.AudioMs, rep.ProcessMs)
+	}
+}

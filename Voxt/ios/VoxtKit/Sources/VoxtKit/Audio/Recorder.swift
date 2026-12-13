@@ -165,7 +165,16 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
             highQuality.insert(.bluetoothHighQualityRecording)
             do {
                 try session.setCategory(.playAndRecord, mode: .default, options: highQuality)
+                DiagnosticsLog.shared.record(.audio, "audio.session.category", fields: [
+                    "mixWithOthers": mixWithOthers ? "true" : "false",
+                    "btHighQuality": "enabled",
+                ])
             } catch {
+                DiagnosticsLog.shared.record(.audio, "audio.session.category", fields: [
+                    "mixWithOthers": mixWithOthers ? "true" : "false",
+                    "btHighQuality": "fallback",
+                    "fallbackErr": error.localizedDescription,
+                ])
                 do {
                     try session.setCategory(.playAndRecord, mode: .default, options: standard)
                 } catch {
@@ -478,6 +487,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             lastLevelAt = nil
             running = true
         }
+        recordCurrentAudioRoute(event: "audio.route")
     }
 
     /// On the queue: opens the session and the tap; a failure part way
@@ -543,8 +553,72 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         }
         let chosen = sources[choice.id]
         let avPattern: AVAudioSession.PolarPattern = choice.pattern == .cardioid ? .cardioid : .subcardioid
-        try? chosen.setPreferredPolarPattern(avPattern)
-        try? builtIn.setPreferredDataSource(chosen)
+        var polarSetErr: String?
+        do {
+            try chosen.setPreferredPolarPattern(avPattern)
+        } catch {
+            polarSetErr = error.localizedDescription
+        }
+        var sourceSetErr: String?
+        do {
+            try builtIn.setPreferredDataSource(chosen)
+        } catch {
+            sourceSetErr = error.localizedDescription
+        }
+        recordCurrentAudioRoute(
+            event: "audio.route.configured",
+            extra: [
+                "preferredPattern": choice.pattern == .cardioid ? "cardioid" : "subcardioid",
+                "polarErr": polarSetErr ?? "none",
+                "sourceErr": sourceSetErr ?? "none",
+            ]
+        )
+        #endif
+    }
+
+    private func recordCurrentAudioRoute(event: String, extra: [String: String] = [:]) {
+        #if os(iOS)
+        let av = AVAudioSession.sharedInstance()
+        let input = av.currentRoute.inputs.first
+        let selectedSource = input?.selectedDataSource
+        let orientationStr: String = {
+            guard let o = selectedSource?.orientation else { return "none" }
+            switch o {
+            case .bottom: return "bottom"
+            case .front: return "front"
+            case .back: return "back"
+            case .top: return "top"
+            case .left: return "left"
+            case .right: return "right"
+            default: return o.rawValue
+            }
+        }()
+        let polarStr: String = {
+            guard let p = selectedSource?.selectedPolarPattern else { return "none" }
+            switch p {
+            case .cardioid: return "cardioid"
+            case .subcardioid: return "subcardioid"
+            case .omnidirectional: return "omnidirectional"
+            case .stereo: return "stereo"
+            default: return p.rawValue
+            }
+        }()
+        var fields: [String: String] = [
+            "portType": input?.portType.rawValue ?? "none",
+            "portName": input?.portName ?? "none",
+            "source": selectedSource?.dataSourceName ?? "default",
+            "orientation": orientationStr,
+            "polar": polarStr,
+            "hwRate": "\(Int(av.sampleRate.rounded()))",
+            "channels": "\(av.inputNumberOfChannels)",
+            "ioBufMs": String(format: "%.1f", av.ioBufferDuration * 1000),
+            "inputGain": String(format: "%.2f", av.inputGain),
+            "mode": av.mode.rawValue,
+        ]
+        for (k, v) in extra {
+            fields[k] = v
+        }
+        DiagnosticsLog.shared.record(.audio, event, fields: fields)
         #endif
     }
 
@@ -637,10 +711,13 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         case .rearmRecording:
             do {
                 try rearmRecording()
+                recordCurrentAudioRoute(event: "audio.route.changed", extra: ["action": "rearmed"])
             } catch {
+                recordCurrentAudioRoute(event: "audio.route.changed", extra: ["action": "interrupted", "err": error.localizedDescription])
                 notifyInterrupted()
             }
         case .interruptRecording:
+            recordCurrentAudioRoute(event: "audio.route.changed", extra: ["action": "interrupted"])
             notifyInterrupted()
         case .rearmHeld:
             rearmIdle()

@@ -68,9 +68,11 @@ public final class DiagnosticsLog: @unchecked Sendable {
     private let lock = NSLock()
     private var config = DiagnosticsConfig()
     private var buffer: [DiagnosticsEvent] = []
+    private let audioComparisonDir: URL
 
-    public init(maxEvents: Int = 400) {
+    public init(maxEvents: Int = 400, audioComparisonDir: URL? = nil) {
         self.maxEvents = max(1, maxEvents)
+        self.audioComparisonDir = audioComparisonDir ?? FileManager.default.temporaryDirectory.appendingPathComponent("voxt-diag-audio", isDirectory: true)
     }
 
     public func currentConfig() -> DiagnosticsConfig {
@@ -78,12 +80,17 @@ public final class DiagnosticsLog: @unchecked Sendable {
     }
 
     public func setConfig(_ newConfig: DiagnosticsConfig) {
-        lock.withLock {
+        let shouldPurgeAudio: Bool = lock.withLock {
             let wasEnabled = config.enabled
+            let hadAudio = config.includeAudioDiagnostics
             config = newConfig
             if wasEnabled && !newConfig.enabled {
                 buffer.removeAll(keepingCapacity: false)
             }
+            return (!newConfig.enabled || !newConfig.includeAudioDiagnostics) && (wasEnabled || hadAudio)
+        }
+        if shouldPurgeAudio {
+            removeAudioComparisonFiles()
         }
     }
 
@@ -138,6 +145,141 @@ public final class DiagnosticsLog: @unchecked Sendable {
         lock.withLock {
             buffer.removeAll(keepingCapacity: false)
         }
+        removeAudioComparisonFiles()
+    }
+
+    /// Opt-in A/B audio snapshot paths (only populated when both `enabled` and
+    /// `includeAudioDiagnostics` are true).
+    public struct AudioComparison: Equatable, Sendable {
+        public let rawURL: URL
+        public let cleanedURL: URL?
+        public let capturedAt: Date
+    }
+
+    /// Saves the most recent raw recording WAV for opt-in audio diagnostics.
+    /// No-op unless both debug logging and `includeAudioDiagnostics` are enabled.
+    public func saveRawAudioSnapshot(samples: [Float], sampleRate: Int = Recording.sampleRate) {
+        let cfg = currentConfig()
+        guard cfg.enabled, cfg.includeAudioDiagnostics, !samples.isEmpty else { return }
+        let wav = WAV.encode(samples, sampleRate: sampleRate)
+        let dir = audioComparisonDir
+        let rawURL = dir.appendingPathComponent("voxt-last-raw.wav")
+        let cleanedURL = dir.appendingPathComponent("voxt-last-cleaned.wav")
+        lock.withLock {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: cleanedURL)
+            try? wav.write(to: rawURL, options: .atomic)
+        }
+    }
+
+    /// Saves the denoised/leveled WAV paired with the latest raw audio snapshot.
+    public func saveCleanedAudioSnapshot(samples: [Float], sampleRate: Int = Recording.sampleRate) {
+        let cfg = currentConfig()
+        guard cfg.enabled, cfg.includeAudioDiagnostics, !samples.isEmpty else { return }
+        let wav = WAV.encode(samples, sampleRate: sampleRate)
+        let dir = audioComparisonDir
+        let cleanedURL = dir.appendingPathComponent("voxt-last-cleaned.wav")
+        lock.withLock {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? wav.write(to: cleanedURL, options: .atomic)
+        }
+    }
+
+    /// Returns the last saved raw (and optional denoised) WAV URLs when opt-in
+    /// audio diagnostics are enabled.
+    public func latestAudioComparison() -> AudioComparison? {
+        let cfg = currentConfig()
+        guard cfg.enabled, cfg.includeAudioDiagnostics else { return nil }
+        return lock.withLock {
+            let rawURL = audioComparisonDir.appendingPathComponent("voxt-last-raw.wav")
+            guard FileManager.default.fileExists(atPath: rawURL.path) else { return nil }
+            let cleanedURL = audioComparisonDir.appendingPathComponent("voxt-last-cleaned.wav")
+            let hasCleaned = FileManager.default.fileExists(atPath: cleanedURL.path)
+            let mtime = (try? FileManager.default.attributesOfItem(atPath: rawURL.path)[.modificationDate] as? Date) ?? Date()
+            return AudioComparison(rawURL: rawURL, cleanedURL: hasCleaned ? cleanedURL : nil, capturedAt: mtime)
+        }
+    }
+
+    private func removeAudioComparisonFiles() {
+        lock.withLock {
+            try? FileManager.default.removeItem(at: audioComparisonDir)
+        }
+    }
+
+    /// Computes non-sensitive raw capture acoustic metrics over 16 kHz mono samples
+    /// so every dictation records floor, speech level, SNR, silence ratios, and
+    /// clipping/low-volume warnings without storing any voice content.
+    public static func analyzeRawAudio(_ samples: [Float], sampleRate: Int = Recording.sampleRate) -> [String: String] {
+        guard !samples.isEmpty, sampleRate > 0 else { return ["samples": "0"] }
+        let minDB = -120.0
+        let frameSamples = max(sampleRate * 20 / 1000, 1)
+        var totalSq = 0.0
+        var maxAbs = 0.0
+        var clipped = 0
+        for s in samples {
+            let v = Double(s)
+            totalSq += v * v
+            let a = abs(v)
+            if a > maxAbs { maxAbs = a }
+            if a >= 0.99 { clipped += 1 }
+        }
+        let rms = sqrt(totalSq / Double(samples.count))
+        let rmsDB = rms > 0 ? max(20.0 * log10(rms), minDB) : minDB
+        let peakDB = maxAbs > 0 ? max(20.0 * log10(maxAbs), minDB) : minDB
+
+        let frameCount = max(samples.count / frameSamples, 1)
+        var frameDBs: [Double] = []
+        frameDBs.reserveCapacity(frameCount)
+        for f in 0..<frameCount {
+            let start = f * frameSamples
+            let end = min(start + frameSamples, samples.count)
+            var sq = 0.0
+            for i in start..<end {
+                let v = Double(samples[i])
+                sq += v * v
+            }
+            let r = sqrt(sq / Double(max(end - start, 1)))
+            frameDBs.append(r > 0 ? max(20.0 * log10(r), minDB) : minDB)
+        }
+        let sorted = frameDBs.sorted()
+        func pct(_ p: Double) -> Double {
+            let idx = min(max(Int((Double(sorted.count - 1) * p).rounded()), 0), sorted.count - 1)
+            return sorted[idx]
+        }
+        let p10 = pct(0.10)
+        let p90 = pct(0.90)
+        let snr = max(0.0, p90 - p10)
+        let speechThresh = max(p10 + 6.0, -58.0)
+        let silentFrames = frameDBs.filter { $0 < speechThresh }.count
+        let silencePct = Int((Double(silentFrames) / Double(frameDBs.count) * 100.0).rounded())
+
+        let firstSpeech = frameDBs.firstIndex(where: { $0 >= speechThresh }) ?? frameDBs.count
+        let lastSpeech = frameDBs.lastIndex(where: { $0 >= speechThresh }) ?? -1
+        let leadSilMs = firstSpeech * 20
+        let trailSilMs = lastSpeech >= 0 ? (frameDBs.count - 1 - lastSpeech) * 20 : frameDBs.count * 20
+
+        var warnings: [String] = []
+        if p90 < -42.0 { warnings.append("lowVolume") }
+        if p10 > -36.0 { warnings.append("highNoiseFloor") }
+        if snr < 10.0 && p90 > -55.0 { warnings.append("lowSNR") }
+        if clipped > 0 { warnings.append("clipping") }
+
+        var fields: [String: String] = [
+            "durMs": "\(samples.count * 1000 / sampleRate)",
+            "rmsDB": String(format: "%.1f", rmsDB),
+            "peakDB": String(format: "%.1f", peakDB),
+            "p10FloorDB": String(format: "%.1f", p10),
+            "p90SpeechDB": String(format: "%.1f", p90),
+            "estSNRDB": String(format: "%.1f", snr),
+            "silencePct": "\(silencePct)%",
+            "leadSilMs": "\(leadSilMs)",
+            "trailSilMs": "\(trailSilMs)",
+            "clipped": "\(clipped)",
+        ]
+        if !warnings.isEmpty {
+            fields["warn"] = warnings.joined(separator: ",")
+        }
+        return fields
     }
 
     public func exportReport(

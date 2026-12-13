@@ -54,6 +54,23 @@ func NewEngine() (*Engine, error) {
 	return &Engine{w: w}, nil
 }
 
+// AcquireEngine returns a reset streaming GTCRN engine from the internal pool.
+// Call ReleaseEngine when done so the engine can be reused across sessions.
+func AcquireEngine() (*Engine, error) {
+	if pooled, ok := enginePool.Get().(*Engine); ok && pooled != nil {
+		pooled.Reset()
+		return pooled, nil
+	}
+	return NewEngine()
+}
+
+// ReleaseEngine returns an engine acquired via AcquireEngine to the pool.
+func ReleaseEngine(e *Engine) {
+	if e != nil {
+		enginePool.Put(e)
+	}
+}
+
 // Reset zeroes all recurrent/convolutional caches and overlap-add state.
 func (e *Engine) Reset() {
 	e.convCache = [2][16][16][33]float32{}
