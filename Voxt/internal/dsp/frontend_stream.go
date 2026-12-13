@@ -34,6 +34,7 @@ type AdaptiveFrontEnd struct {
 	maxWetSeen   float64
 	g            float64
 	want         float64
+	speechAnchor float64
 	started      bool
 	rise         float64
 	fall         float64
@@ -64,14 +65,15 @@ func NewAdaptiveFrontEnd(rate int, p AdaptiveParams) *AdaptiveFrontEnd {
 		trigger = "disabled"
 	}
 	return &AdaptiveFrontEnd{
-		p:          p,
-		gtcrnCfg:   cfg,
-		rate:       rate,
-		frameBytes: frameSamples * 2,
-		maxFrames:  maxFrames,
-		hp:         NewHighPass(rate, p.HighPassHz),
-		lim:        newLimiter(rate, p.CeilingDB, p.ReleaseMS),
-		rise:       coef(float64(p.RiseMS)),
+		p:            p,
+		gtcrnCfg:     cfg,
+		rate:         rate,
+		frameBytes:   frameSamples * 2,
+		maxFrames:    maxFrames,
+		hp:           NewHighPass(rate, p.HighPassHz),
+		lim:          newLimiter(rate, p.CeilingDB, p.ReleaseMS),
+		speechAnchor: minDB,
+		rise:         coef(float64(p.RiseMS)),
 		fall:       coef(float64(p.FallMS)),
 		fast:       coef(15),
 		rep: AdaptiveReport{
@@ -275,9 +277,21 @@ func (f *AdaptiveFrontEnd) applyPostAndGain(work []byte) []byte {
 		f.rep.MaxUpGainDB = maxUp
 		if len(speechPeaks) >= 2 {
 			slices.Sort(speechPeaks)
-			f.rep.SpeechDB = powerDB(speechPow / float64(len(speechPeaks)))
+			windowSpeechDB := powerDB(speechPow / float64(len(speechPeaks)))
+			// Hold the utterance's established foreground speaker level so that when
+			// the user finishes or pauses, a quieter competing background talker inside
+			// the 1.5 s sliding window never tricks AGC into pumping background voices.
+			if windowSpeechDB > f.speechAnchor {
+				f.speechAnchor = windowSpeechDB
+			} else if f.speechAnchor > minDB {
+				// Very gentle decay (~0.5 dB/sec) in case a speaker intentionally drops voice over long dictations.
+				chunkSec := float64(len(work)/2) / float64(max(f.rate, 1))
+				f.speechAnchor = max(windowSpeechDB, f.speechAnchor-0.5*chunkSec)
+			}
+			effectiveSpeechDB := max(windowSpeechDB, f.speechAnchor)
+			f.rep.SpeechDB = effectiveSpeechDB
 			f.rep.PeakDB = percentileSorted(speechPeaks, speechPercentile)
-			want := f.p.GainFor(f.rep.SpeechDB, floorDB, f.rep.PeakDB)
+			want := f.p.GainFor(effectiveSpeechDB, floorDB, f.rep.PeakDB)
 			if want > maxUp {
 				want = maxUp
 				if math.Abs(want) < minGainDB {

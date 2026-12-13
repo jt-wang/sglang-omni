@@ -362,3 +362,54 @@ func TestAdaptiveFrontEndStreamingEngagesGTCRNOnNoisySpeechAndFlushesExactLength
 		t.Fatalf("expected positive AudioMs and ProcessMs, got audioMs=%d processMs=%.3f", rep.AudioMs, rep.ProcessMs)
 	}
 }
+
+func TestAdaptiveFrontEndDoesNotPumpTrailingCompetingTalkerAfterForegroundSpeech(t *testing.T) {
+	fgClean := loadEvalWAV(t, "zh-plain-1.wav")
+	bgClean := loadEvalWAV(t, "en-2.wav")
+
+	// 0.5 s quiet room lead + ~2.5 s foreground speech at -21 dBFS + 2.5 s trailing competing
+	// background talker at -38 dBFS (simulating someone else speaking nearby after the user stops).
+	lead := DefaultRate / 2
+	fgLen := min(len(fgClean), 2*DefaultRate+DefaultRate/2)
+	bgLen := min(len(bgClean), 2*DefaultRate+DefaultRate/2)
+	fgScale := dbToGain(-21 - sliceRMSDB(fgClean[:fgLen]))
+	bgScale := dbToGain(-38 - sliceRMSDB(bgClean[:bgLen]))
+
+	total := lead + fgLen + bgLen
+	buf := make([]float64, total)
+	rng := rand.New(rand.NewPCG(707, 13))
+	roomScale := dbToGain(-60)
+	for i := range buf {
+		buf[i] = rng.NormFloat64() * roomScale
+	}
+	for i := range fgLen {
+		buf[lead+i] += fgClean[i] * fgScale
+	}
+	for i := range bgLen {
+		buf[lead+fgLen+i] += bgClean[i] * bgScale
+	}
+	pcm := floatsToPCM16(buf)
+
+	fe := NewAdaptiveFrontEnd(DefaultRate, AdaptiveDefaults())
+	defer fe.Close()
+	chunkBytes := DefaultRate / 5 * 2 // 200 ms chunks
+	var streamed []byte
+	for off := 0; off < len(pcm); off += chunkBytes {
+		streamed = append(streamed, fe.Process(pcm[off:min(off+chunkBytes, len(pcm))])...)
+	}
+	streamed = append(streamed, fe.Flush()...)
+	rep := fe.Report()
+
+	outFloats := pcm16ToFloats(streamed)
+	inBgDB := sliceRMSDB(buf[lead+fgLen:])
+	outBgDB := sliceRMSDB(outFloats[lead+fgLen:])
+	t.Logf("competing-talker tail: inBg=%.1f dBFS -> outBg=%.1f dBFS (delta=%+.1f dB) | end gain=%+.1f dB speech=%.1f floor=%.1f",
+		inBgDB, outBgDB, outBgDB-inBgDB, rep.GainDB, rep.SpeechDB, rep.FloorDB)
+
+	if rep.GainDB > 2.5 {
+		t.Fatalf("expected speechAnchor to prevent trailing competing-talker AGC pump (<= +2.5 dB), got %+.2f dB", rep.GainDB)
+	}
+	if outBgDB > inBgDB+3.0 {
+		t.Fatalf("expected trailing background talker not to be boosted > +3 dB: %.1f -> %.1f dBFS", inBgDB, outBgDB)
+	}
+}
