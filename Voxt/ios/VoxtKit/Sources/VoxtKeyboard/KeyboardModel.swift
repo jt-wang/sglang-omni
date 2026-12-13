@@ -150,6 +150,10 @@ public final class KeyboardModel: ObservableObject {
     /// True while the current recording/processing is handled by `inKeyboardBackend`.
     private var usingInKeyboardBackend = false
     private var inKeyboardProcessing = false
+    /// Result completed while the keyboard was temporarily dismissed during in-keyboard processing.
+    private var pendingInKeyboardResult: (text: String, documentID: UUID?)?
+    /// Sticky error from the most recent failed in-keyboard dictation so the 1s poll never wipes it.
+    private var inKeyboardError: String?
     /// Prevents repeated failed attempts if the experimental backend errored in this session.
     private var inKeyboardDisabledUntilRefresh = false
     /// How often the keyboard reads the state when no notification comes
@@ -219,6 +223,20 @@ public final class KeyboardModel: ObservableObject {
     public func appear() {
         onScreen = true
         let now = Date()
+        if usingInKeyboardBackend && inKeyboardProcessing {
+            show(.processing(translating: choice == .translate))
+        } else if let pending = pendingInKeyboardResult {
+            if input.isReadyForInput {
+                pendingInKeyboardResult = nil
+                let sameField = pending.documentID != nil && input.documentIdentifier == pending.documentID
+                if sameField {
+                    insert(pending.text, at: Field(input))
+                } else {
+                    recoveryText = pending.text
+                }
+                show(.ready)
+            }
+        }
         if let state = channel?.state() {
             let alive = state.isAlive(at: now)
             if alive && state.phase == .recording {
@@ -289,8 +307,18 @@ public final class KeyboardModel: ObservableObject {
         verifyInsertionTask = nil
         insertion = nil
         if usingInKeyboardBackend {
-            // An extension-hosted capture cannot survive keyboard teardown; stop cleanly
-            // so the microphone hardware releases immediately.
+            if inKeyboardProcessing {
+                // Mic is already released; keep in-flight ASR/LLM processing alive across
+                // keyboard dismiss/reopen just like Route A!
+                return
+            }
+            // Extension-hosted mic capture cannot keep recording while dismissed. If the user
+            // already spoke (>= 0.4s), finish & preserve it rather than silently dropping audio;
+            // otherwise cancel cleanly.
+            if let startedAt, Date().timeIntervalSince(startedAt) >= 0.4 {
+                finish()
+                return
+            }
             inKeyboardBackend?.cancel()
             usingInKeyboardBackend = false
             inKeyboardProcessing = false
@@ -319,9 +347,12 @@ public final class KeyboardModel: ObservableObject {
             inKeyboardBackend?.cancel()
             usingInKeyboardBackend = false
             inKeyboardProcessing = false
+            inKeyboardError = nil
             refresh()
             return
         }
+        inKeyboardError = nil
+        pendingInKeyboardResult = nil
         // Prefer experimental in-keyboard capture ONLY when explicitly enabled & available
         // AND no container-app recording/processing is already active; otherwise Route A.
         let hostState = channel.state()
@@ -412,19 +443,25 @@ public final class KeyboardModel: ObservableObject {
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty {
                         self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.empty")
+                        self.inKeyboardError = "No speech was heard."
                         self.show(.failed("No speech was heard."))
                     } else if self.onScreen && self.input.isReadyForInput {
                         self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.delivered", detail: "chars=\(trimmed.count)")
+                        self.inKeyboardError = nil
                         self.insert(trimmed, at: Field(self.input))
                         self.show(.ready)
                     } else {
                         self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.recovery", detail: "chars=\(trimmed.count)")
+                        self.inKeyboardError = nil
+                        self.pendingInKeyboardResult = (text: trimmed, documentID: self.recordingDocumentID)
                         self.recoveryText = trimmed
                         self.show(.ready)
                     }
                 case .failure(let error):
-                    self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.finish_error", detail: error.localizedDescription)
-                    self.show(.failed(error.localizedDescription))
+                    let message = error.localizedDescription.isEmpty ? "Transcription failed." : error.localizedDescription
+                    self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.finish_error", detail: message)
+                    self.inKeyboardError = message
+                    self.show(.failed(message))
                 }
             }
             return
@@ -586,6 +623,13 @@ public final class KeyboardModel: ObservableObject {
         show(.recording(0))
 
         channel?.appendKeyboardDiagnostic(event: "kb.webkit.start")
+        backend.setPartialHandler { [weak self] partial in
+            guard let self, self.usingInKeyboardBackend, self.stage != nil else { return }
+            let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+            if self.liveTranscript != trimmed {
+                self.liveTranscript = trimmed
+            }
+        }
         let startedOK = backend.start(
             onLevel: { [weak self] level in
                 guard let self, self.usingInKeyboardBackend, self.stage != nil else { return }
@@ -853,6 +897,10 @@ public final class KeyboardModel: ObservableObject {
         }
         let now = Date()
         if usingInKeyboardBackend {
+            return
+        }
+        if let err = inKeyboardError {
+            show(.failed(err))
             return
         }
         if let backend = inKeyboardBackend, !backend.isAvailable {

@@ -331,20 +331,20 @@ func TestTranscribeStructureInjectsNaturalParagraphingGuidanceChineseAndEnglish(
 	}
 
 	zhSys := captureSystem("首先我觉得界面很简洁，其次分段也很自然。", "en", true, "口吻更亲切")
-	if !strings.Contains(zhSys, "自然成文与分段") || !strings.Contains(zhSys, "空行") {
+	if !strings.Contains(zhSys, "结构整理：") || !strings.Contains(zhSys, "空行") {
 		t.Fatalf("expected Chinese natural paragraphing guidance when Structure=true, got: %q", zhSys)
 	}
-	if strings.Index(zhSys, "自然成文与分段") > strings.Index(zhSys, "附加规则：") {
+	if strings.Index(zhSys, "结构整理：") > strings.Index(zhSys, "附加规则：") {
 		t.Fatalf("expected user rules after built-in natural paragraphing guidance")
 	}
 
 	zhNoStruct := captureSystem("首先我觉得界面很简洁。", "zh", false, "")
-	if strings.Contains(zhNoStruct, "自然成文与分段") {
+	if strings.Contains(zhNoStruct, "自动分段") {
 		t.Fatalf("did not expect natural paragraphing guidance when Structure=false")
 	}
 
 	enSys := captureSystem("First the UI is super clean. Second the paragraph breaks feel natural.", "en", true, "")
-	if !strings.Contains(enSys, "Natural flow and paragraphing") || !strings.Contains(enSys, "blank lines") {
+	if !strings.Contains(enSys, "Structure:") || !strings.Contains(enSys, "blank lines") {
 		t.Fatalf("expected English natural paragraphing guidance when Structure=true, got: %q", enSys)
 	}
 }

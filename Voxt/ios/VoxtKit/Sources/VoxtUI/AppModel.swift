@@ -131,7 +131,11 @@ public final class AppModel: ObservableObject {
         dictation?.onLearnedTerms = { [weak self] items in
             self?.ingestLearnedTerms(items)
         }
+        dictation?.onPendingHistory = { [weak self] items in
+            self?.ingestKeyboardHistory(items)
+        }
         ingestPendingLearnedTerms()
+        ingestPendingKeyboardHistory()
         syncKnownDictionaryTerms()
         syncExperimentalKeyboardMicConfig()
     }
@@ -159,6 +163,7 @@ public final class AppModel: ObservableObject {
     /// the keyboard's session on when opted into Ready when Voxt opens.
     public func readyKeyboard() async {
         ingestPendingLearnedTerms()
+        ingestPendingKeyboardHistory()
         syncKnownDictionaryTerms()
         refreshKeyboardInstallation()
         guard settings.keyboard.ready else { return }
@@ -338,25 +343,52 @@ public final class AppModel: ObservableObject {
         return try? takes.exportWAV(audioID)
     }
 
-    func diagnosticReport() -> String {
-        var report = DiagnosticsLog.shared.exportReport(
+    func diagnosticSnapshot(prompts: ComposePromptsResult? = nil) -> DiagnosticsConfigSnapshot {
+        let isZH = AppLocalization.isChinese(settings.general.language) || settings.mainLanguage().hasPrefix("zh")
+        let defaultTranscribe = prompts.map { isZH ? $0.transcribeZH : $0.transcribeEN }
+        let defaultTranslate = prompts.map { isZH ? $0.translateZH : $0.translateEN }
+        let transcribeSys = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? defaultTranscribe
+            : settings.developer.transcribeSystemPromptOverride
+        let translateSys = settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? defaultTranslate
+            : settings.developer.translateSystemPromptOverride
+        return DiagnosticsConfigSnapshot(
+            settings: settings,
+            transcribeSystemPrompt: transcribeSys,
+            translateSystemPrompt: translateSys
+        )
+    }
+
+    func diagnosticReport(timeRange: DiagnosticsTimeRange = .all, prompts: ComposePromptsResult? = nil) -> String {
+        let kbEntries = channel?.keyboardDiagnostics() ?? []
+        return DiagnosticsLog.shared.exportReport(
             appVersion: AppBuildInfo.currentDisplay,
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             speechEngine: speechDisplayName,
-            llmPreset: settings.languageModel.preset
+            llmPreset: settings.languageModel.preset,
+            keyboardEvents: kbEntries,
+            timeRange: timeRange,
+            snapshot: diagnosticSnapshot(prompts: prompts)
         )
+    }
+
+    func exportDiagnosticBundle(timeRange: DiagnosticsTimeRange = .all) async -> URL? {
+        let prompts = settings.diagnostics.includePrompts ? await loadDefaultComposePrompts() : nil
         let kbEntries = channel?.keyboardDiagnostics() ?? []
-        if !kbEntries.isEmpty {
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            var lines = ["", "--- Keyboard Extension Diagnostics (\(kbEntries.count)) ---"]
-            for entry in kbEntries {
-                let ts = iso.string(from: entry.timestamp)
-                lines.append(entry.detail.isEmpty ? "[\(ts)] \(entry.event)" : "[\(ts)] \(entry.event) | \(entry.detail)")
-            }
-            report += "\n" + lines.joined(separator: "\n")
-        }
-        return report
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voxt-diagnostics-export", isDirectory: true)
+        return try? DiagnosticsLog.shared.exportBundle(
+            appVersion: AppBuildInfo.currentDisplay,
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            speechSummary: speechDisplayName,
+            llmSummary: settings.languageModel.preset,
+            keyboardEvents: kbEntries,
+            timeRange: timeRange,
+            snapshot: diagnosticSnapshot(prompts: prompts),
+            preferZip: true,
+            to: dir
+        )
     }
 
     func clearDiagnostics() {
@@ -397,6 +429,112 @@ public final class AppModel: ObservableObject {
     public func reprocessHistoryText(_ entry: HistoryEntry, feature: Feature? = nil) async throws -> HistoryEntry {
         let speechText = entry.speech.isEmpty ? entry.result : entry.speech
         return try await reprocessHistory(entry, speech: speechText, feature: feature ?? entry.feature, snapshot: settings)
+    }
+
+    /// Summary of a batch history re-transcribe or re-process operation.
+    public struct BatchHistoryResult: Equatable, Sendable {
+        public let total: Int
+        public let succeeded: Int
+        public let skipped: Int
+        public let failed: Int
+        public let firstError: String?
+    }
+
+    /// Exports selected history entries as text and/or WAV audio files ready for iOS sharing.
+    public func exportHistory(_ entries: [HistoryEntry], options: HistoryExportOptions) throws -> HistoryExportBundle {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-exports", isDirectory: true)
+        pruneOldExports(in: root)
+        let labels = HistoryExportLabels(
+            cleaned: L("Cleaned text"),
+            rawTranscript: L("Raw transcript"),
+            audio: L("Audio recordings")
+        )
+        return try HistoryExporter.export(
+            entries: entries,
+            options: options,
+            rootDirectory: root,
+            labels: labels,
+            audioURLFor: { [weak self] entry in
+                self?.exportAudioWAV(for: entry)
+            }
+        )
+    }
+
+    private func pruneOldExports(in root: URL) {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey]) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-3600)
+        for item in items {
+            let mtime = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if mtime < cutoff {
+                try? fm.removeItem(at: item)
+            }
+        }
+    }
+
+    /// Re-transcribes multiple selected history entries sequentially using the current ASR + LLM models.
+    /// Entries without saved audio are skipped gracefully.
+    public func batchRetranscribeHistory(
+        _ entries: [HistoryEntry],
+        onProgress: @escaping @MainActor (Int, Int) -> Void = { _, _ in }
+    ) async -> BatchHistoryResult {
+        var succeeded = 0
+        var skipped = 0
+        var failed = 0
+        var firstError: String?
+        let total = entries.count
+
+        for (index, entry) in entries.enumerated() {
+            if Task.isCancelled { break }
+            onProgress(index + 1, total)
+            guard hasAudio(for: entry) else {
+                skipped += 1
+                continue
+            }
+            do {
+                _ = try await retranscribeHistory(entry)
+                succeeded += 1
+            } catch is CancellationError {
+                break
+            } catch {
+                failed += 1
+                if firstError == nil { firstError = error.localizedDescription }
+            }
+        }
+        return BatchHistoryResult(total: total, succeeded: succeeded, skipped: skipped, failed: failed, firstError: firstError)
+    }
+
+    /// Re-processes multiple selected history entries sequentially through the current LLM.
+    public func batchReprocessHistoryText(
+        _ entries: [HistoryEntry],
+        onProgress: @escaping @MainActor (Int, Int) -> Void = { _, _ in }
+    ) async -> BatchHistoryResult {
+        var succeeded = 0
+        var skipped = 0
+        var failed = 0
+        var firstError: String?
+        let total = entries.count
+
+        for (index, entry) in entries.enumerated() {
+            if Task.isCancelled { break }
+            onProgress(index + 1, total)
+            if entry.speech.isEmpty && entry.result.isEmpty {
+                skipped += 1
+                continue
+            }
+            do {
+                _ = try await reprocessHistoryText(entry)
+                succeeded += 1
+            } catch is CancellationError {
+                break
+            } catch {
+                failed += 1
+                if firstError == nil { firstError = error.localizedDescription }
+            }
+        }
+        return BatchHistoryResult(total: total, succeeded: succeeded, skipped: skipped, failed: failed, firstError: firstError)
     }
 
     private func reprocessHistory(_ entry: HistoryEntry, speech: String, feature: Feature, snapshot: AppSettings) async throws -> HistoryEntry {
@@ -494,6 +632,59 @@ public final class AppModel: ObservableObject {
         ingestLearnedTerms(items)
     }
 
+    /// Drains any completed in-keyboard dictations queued in the shared App Group into History.
+    public func ingestPendingKeyboardHistory() {
+        guard let items = channel?.drainPendingHistory(), !items.isEmpty else { return }
+        ingestKeyboardHistory(items)
+    }
+
+    private func ingestKeyboardHistory(_ items: [(item: PendingKeyboardHistoryItem, pcm16: Data?)]) {
+        guard !items.isEmpty else { return }
+        let ordered = items.sorted { $0.item.date < $1.item.date }
+        var addedHistory = false
+        var addedFailed = false
+        for entry in ordered {
+            let feature: Feature = entry.item.feature == .translate ? .translate : .transcribe
+            if let failedErr = entry.item.failedError, !failedErr.isEmpty {
+                if let pcm = entry.pcm16, !pcm.isEmpty {
+                    _ = try? takes.savePCM16(
+                        pcm,
+                        feature: feature,
+                        status: .failed,
+                        date: entry.item.date,
+                        problem: .other(failedErr)
+                    )
+                    addedFailed = true
+                }
+                continue
+            }
+            var audioID: UUID?
+            if let pcm = entry.pcm16, !pcm.isEmpty {
+                audioID = try? takes.archivePCM16(pcm, feature: feature, date: entry.item.date)
+            }
+            let historyEntry = HistoryEntry(
+                id: entry.item.id,
+                date: entry.item.date,
+                feature: feature,
+                speech: entry.item.speech,
+                result: entry.item.result,
+                warning: entry.item.warning,
+                seconds: entry.item.seconds,
+                audioID: audioID,
+                noiseFloorDB: entry.item.noiseFloorDB,
+                speechLevelDB: entry.item.speechLevelDB
+            )
+            _ = try? historyStore.add(historyEntry)
+            addedHistory = true
+        }
+        if addedHistory {
+            history = historyStore.entries()
+        }
+        if addedFailed {
+            unsent = takes.takes()
+        }
+    }
+
     private func ingestLearnedTerms(_ items: [DictionarySuggestion]) {
         for item in items {
             learnDictionarySuggestion(item)
@@ -504,8 +695,27 @@ public final class AppModel: ObservableObject {
         channel?.setKnownTerms(knownDictionaryTerms)
     }
 
-    /// Syncs the non-secret Developer Option snapshot for optional experimental
-    /// in-keyboard capture. API keys stay strictly in shared Keychain.
+    /// Returns the exact shared Go `internal/compose` system prompts for the current settings
+    /// (used both by Developer Options inspection and by in-keyboard prompt sync).
+    public func loadDefaultComposePrompts() async -> ComposePromptsResult {
+        let req = ComposePromptsRequest(
+            mainLanguage: settings.mainLanguage(),
+            otherLanguages: settings.general.otherLanguages,
+            transcribeCleanup: settings.transcribe.cleanup,
+            transcribeStructure: settings.transcribe.structure,
+            transcribePrompt: settings.transcribe.prompt,
+            translateCleanup: settings.translate.cleanup,
+            translateTarget: settings.translate.targetLanguage,
+            translatePrompt: settings.translate.prompt,
+            notes: settings.activeNotes,
+            terms: settings.activeTerms
+        )
+        return (try? await core.composePrompts(req)) ?? ComposePromptsResult()
+    }
+
+    /// Syncs the non-secret Developer Option snapshot (including pre-rendered Go
+    /// `internal/compose` system prompts) for optional experimental in-keyboard capture.
+    /// API keys stay strictly in shared Keychain.
     func syncExperimentalKeyboardMicConfig() {
         guard let channel else { return }
         let sp = speechPreset
@@ -524,6 +734,10 @@ public final class AppModel: ObservableObject {
             : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let speechLang: String? = settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
         let terms = settings.activeTerms.map(\.term)
+        let transcribeOverride = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let translateOverride = settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existing = channel.experimentalMicConfig()
+
         let cfg = ExperimentalKeyboardMicConfig(
             enabled: settings.developer.experimentalInKeyboardMic,
             speechEngine: settings.speech.engine.rawValue,
@@ -546,9 +760,37 @@ public final class AppModel: ObservableObject {
             translatePrompt: settings.translate.prompt,
             mainLanguage: settings.mainLanguage(),
             dictionaryTerms: terms,
-            dictionaryNotes: settings.activeNotes ?? ""
+            dictionaryNotes: settings.activeNotes ?? "",
+            liveStreamingEnabled: settings.developer.liveStreamingEnabled,
+            speculativeHeadStartEnabled: settings.developer.speculativeHeadStartEnabled,
+            predictedOutputsEnabled: settings.developer.predictedOutputsEnabled,
+            archiveAudio: true,
+            includeDiagnosticsText: DiagnosticsLog.shared.currentConfig().enabled && DiagnosticsLog.shared.currentConfig().includeTextContent,
+            transcribeSystemPromptZH: transcribeOverride.isEmpty ? (existing?.transcribeSystemPromptZH ?? "") : transcribeOverride,
+            transcribeSystemPromptEN: transcribeOverride.isEmpty ? (existing?.transcribeSystemPromptEN ?? "") : transcribeOverride,
+            translateSystemPromptZH: translateOverride.isEmpty ? (existing?.translateSystemPromptZH ?? "") : translateOverride,
+            translateSystemPromptEN: translateOverride.isEmpty ? (existing?.translateSystemPromptEN ?? "") : translateOverride
         )
         try? channel.setExperimentalMicConfig(cfg)
+
+        // Refresh exact Go-rendered prompts asynchronously (<1 ms local cgo call) so keyboard
+        // stays 100% byte-for-byte identical to desktop/Route A templates.
+        let snapshotCfg = cfg
+        Task { [weak self] in
+            guard let self else { return }
+            let rendered = await self.loadDefaultComposePrompts()
+            guard !rendered.transcribeZH.isEmpty || !rendered.transcribeEN.isEmpty else { return }
+            var updated = snapshotCfg
+            if transcribeOverride.isEmpty {
+                updated.transcribeSystemPromptZH = rendered.transcribeZH
+                updated.transcribeSystemPromptEN = rendered.transcribeEN
+            }
+            if translateOverride.isEmpty {
+                updated.translateSystemPromptZH = rendered.translateZH
+                updated.translateSystemPromptEN = rendered.translateEN
+            }
+            try? channel.setExperimentalMicConfig(updated)
+        }
     }
 
     /// Short display label for the currently selected language model service.

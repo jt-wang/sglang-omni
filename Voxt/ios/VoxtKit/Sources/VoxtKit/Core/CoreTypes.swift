@@ -77,6 +77,69 @@ public struct CoreFeature: Codable, Equatable, Sendable {
     public var cleanup: Bool
     public var structure: Bool?
     public var prompt: String?
+    public var systemOverride: String?
+
+    public init(cleanup: Bool, structure: Bool? = nil, prompt: String? = nil, systemOverride: String? = nil) {
+        self.cleanup = cleanup
+        self.structure = structure
+        self.prompt = prompt
+        self.systemOverride = systemOverride
+    }
+}
+
+/// Request to render the exact shared Go `internal/compose` system prompts for the
+/// current settings (used both to keep the lightweight keyboard extension 100% synced
+/// with desktop prompts and to let Developer Options inspect/override built-in templates).
+public struct ComposePromptsRequest: Codable, Equatable, Sendable {
+    public var mainLanguage: String?
+    public var otherLanguages: [String]?
+    public var transcribeCleanup: Bool
+    public var transcribeStructure: Bool
+    public var transcribePrompt: String?
+    public var translateCleanup: Bool
+    public var translateTarget: String?
+    public var translatePrompt: String?
+    public var notes: String?
+    public var terms: [Term]?
+
+    public init(
+        mainLanguage: String? = nil,
+        otherLanguages: [String]? = nil,
+        transcribeCleanup: Bool = true,
+        transcribeStructure: Bool = true,
+        transcribePrompt: String? = nil,
+        translateCleanup: Bool = true,
+        translateTarget: String? = nil,
+        translatePrompt: String? = nil,
+        notes: String? = nil,
+        terms: [Term]? = nil
+    ) {
+        self.mainLanguage = mainLanguage
+        self.otherLanguages = otherLanguages
+        self.transcribeCleanup = transcribeCleanup
+        self.transcribeStructure = transcribeStructure
+        self.transcribePrompt = transcribePrompt
+        self.translateCleanup = translateCleanup
+        self.translateTarget = translateTarget
+        self.translatePrompt = translatePrompt
+        self.notes = notes
+        self.terms = terms
+    }
+}
+
+/// Rendered shared Go system prompts for Chinese and English template sets.
+public struct ComposePromptsResult: Codable, Equatable, Sendable {
+    public var transcribeZH: String
+    public var transcribeEN: String
+    public var translateZH: String
+    public var translateEN: String
+
+    public init(transcribeZH: String = "", transcribeEN: String = "", translateZH: String = "", translateEN: String = "") {
+        self.transcribeZH = transcribeZH
+        self.transcribeEN = transcribeEN
+        self.translateZH = translateZH
+        self.translateEN = translateEN
+    }
 }
 
 /// An earlier turn of a Rewrite conversation.

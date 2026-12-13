@@ -18,6 +18,8 @@ public final class DictationHost: ObservableObject {
     @Published public private(set) var lastError: String?
     /// Invoked whenever the keyboard extension queues one or more learned dictionary suggestions.
     public var onLearnedTerms: (([DictionarySuggestion]) -> Void)?
+    /// Invoked whenever the keyboard extension queues completed in-keyboard dictations for History.
+    public var onPendingHistory: (([(item: PendingKeyboardHistoryItem, pcm16: Data?)]) -> Void)?
 
     private let channel: DictationChannel
     /// The keyboard's: every change of it is the keyboard's.
@@ -195,6 +197,10 @@ public final class DictationHost: ObservableObject {
         let learned = channel.drainLearnedTerms()
         if !learned.isEmpty {
             onLearnedTerms?(learned)
+        }
+        let queuedHistory = channel.drainPendingHistory()
+        if !queuedHistory.isEmpty {
+            onPendingHistory?(queuedHistory)
         }
         var changed = false
         if !state.result.isEmpty && channel.acknowledgedResultID() >= state.resultID {

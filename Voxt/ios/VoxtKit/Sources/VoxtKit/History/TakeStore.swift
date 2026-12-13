@@ -106,6 +106,36 @@ public final class TakeStore: @unchecked Sendable {
         }
     }
 
+    /// Stores raw 16 kHz mono PCM16 bytes as an archived or failed take so keyboard-captured
+    /// dictations support playback, export, and 1-tap re-transcription/retry in History.
+    public func savePCM16(
+        _ pcm16: Data,
+        feature: Feature,
+        status: Take.Status = .archived,
+        date: Date = Date(),
+        source: String = "",
+        problem: SessionProblem? = nil
+    ) throws -> UUID {
+        try lock.withLock {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            excludeFromBackup()
+            let seconds = Double(pcm16.count / 2) / Double(Recording.sampleRate)
+            let take = Take(id: UUID(), date: date, feature: feature, source: source, turns: [], status: status, problem: problem, seconds: seconds)
+            try write(take)
+            do {
+                try pcm16.write(to: url(take.id, "pcm"), options: options)
+            } catch {
+                remove(take.id)
+                throw error
+            }
+            return take.id
+        }
+    }
+
+    public func archivePCM16(_ pcm16: Data, feature: Feature, date: Date = Date(), source: String = "") throws -> UUID {
+        try savePCM16(pcm16, feature: feature, status: .archived, date: date, source: source, problem: nil)
+    }
+
     /// Updates a take's status and retry details.
     public func mark(_ id: UUID, _ status: Take.Status, feature: Feature, source: String, turns: [CoreTurn], problem: SessionProblem? = nil) throws {
         try lock.withLock {

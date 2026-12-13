@@ -162,24 +162,41 @@ public struct KeyboardView: View {
 
                 default:
                     let active = model.stage == .choosing ? model.choice : model.preferredChoice
-                    // Unified monochrome glass capsule across both .ready and .off:
-                    // users can choose Transcribe/Translate before waking, and zero layout jump on return.
-                    VoxtSegmentedControl(
-                        options: [
-                            VoxtSegmentOption(.transcribe, title: K("Transcribe")),
-                            VoxtSegmentOption(.translate, title: K("Translate")),
-                        ],
-                        selection: Binding(
-                            get: { active },
-                            set: { newChoice in
-                                guard model.stage != .choosing else { return }
-                                model.select(newChoice)
+                    // Centered mode pill with Delete (⌫) anchored in the top-right corner
+                    // (~150 pt vertically away from bottom-right Send/Return, matching native iOS ergonomics).
+                    ZStack {
+                        VoxtSegmentedControl(
+                            options: [
+                                VoxtSegmentOption(.transcribe, title: K("Transcribe")),
+                                VoxtSegmentOption(.translate, title: K("Translate")),
+                            ],
+                            selection: Binding(
+                                get: { active },
+                                set: { newChoice in
+                                    guard model.stage != .choosing else { return }
+                                    model.select(newChoice)
+                                }
+                            ),
+                            style: .glass,
+                            isEnabled: model.stage != .choosing
+                        )
+                        .voxtGlassID("kb.top", in: stageNamespace)
+
+                        if model.stage == nil {
+                            HStack {
+                                Spacer()
+                                VoxtRepeatingDockKey(
+                                    width: 38,
+                                    height: 36,
+                                    isCapsule: true,
+                                    accessibilityLabel: K("Delete"),
+                                    action: model.deleteBackward
+                                )
                             }
-                        ),
-                        style: .glass,
-                        isEnabled: model.stage != .choosing
-                    )
-                    .voxtGlassID("kb.top", in: stageNamespace)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 14)
                 }
             }
         }
@@ -653,11 +670,12 @@ public struct KeyboardView: View {
         return base
     }
 
-    // MARK: - Minimalist Corner Utility Dock (Globe on Left, Delete + Return on Right)
+    // MARK: - Minimalist Corner Utility Dock (Globe on Left, Return/Send on Right; Delete is Top-Right)
 
     private var dock: some View {
         let returnLabel = returnKeyTitle ?? K("Return")
         let keySize: CGFloat = 38
+        let returnWidth: CGFloat = returnKeyProminent ? 54 : 46
         return VoxtGlassContainer(spacing: 10) {
             HStack(spacing: 10) {
                 if showsNextKeyboard {
@@ -685,20 +703,16 @@ public struct KeyboardView: View {
 
                 Spacer(minLength: 16)
 
-                HStack(spacing: 8) {
-                    VoxtRepeatingDockKey(width: keySize, height: keySize, isCapsule: true, accessibilityLabel: K("Delete"), action: model.deleteBackward)
-
-                    VoxtDockKey(
-                        style: returnKeyProminent ? .ink : .standard,
-                        width: keySize,
-                        height: keySize,
-                        isCapsule: true,
-                        accessibilityLabel: returnLabel,
-                        action: { model.type("\n") }
-                    ) {
-                        Image(systemName: returnKeyProminent ? "arrow.up" : "return")
-                            .font(.system(size: 15, weight: returnKeyProminent ? .bold : .medium))
-                    }
+                VoxtDockKey(
+                    style: returnKeyProminent ? .ink : .standard,
+                    width: returnWidth,
+                    height: keySize,
+                    isCapsule: true,
+                    accessibilityLabel: returnLabel,
+                    action: { model.type("\n") }
+                ) {
+                    Image(systemName: returnKeyProminent ? "arrow.up" : "return")
+                        .font(.system(size: 15.5, weight: returnKeyProminent ? .bold : .medium))
                 }
             }
             .padding(.horizontal, 6)

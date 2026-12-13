@@ -3,12 +3,22 @@ import SwiftUI
 import VoxtDesign
 import VoxtKit
 
-/// The finished sessions, newest first, with full-text search and feature filtering.
+/// The finished sessions, newest first, with full-text search, feature filtering,
+/// multi-select batch actions (delete, re-transcribe, re-process, copy, export),
+/// and two-step confirmed Clear All inside the selection menu.
 struct HistoryView: View {
     @ObservedObject var model: AppModel
-    @State private var confirmClear = false
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var confirmDeleteSelected = false
+    @State private var confirmClearStep1 = false
+    @State private var confirmClearStep2 = false
+    @State private var showExportSheet = false
     @State private var search = ""
     @State private var filter: Feature?
+    @State private var batchTask: Task<Void, Never>?
+    @State private var batchStatusText: String?
+    @State private var feedbackNotice: String?
     @Environment(\.voxtTheme) private var theme
 
     private var filteredHistory: [HistoryEntry] {
@@ -28,6 +38,22 @@ struct HistoryView: View {
         return model.unsent.filter { $0.feature == filter }
     }
 
+    private var selectedEntries: [HistoryEntry] {
+        filteredHistory.filter { selectedIDs.contains($0.id) }
+    }
+
+    private var selectedAudioCount: Int {
+        selectedEntries.filter { model.hasAudio(for: $0) }.count
+    }
+
+    private var allFilteredSelected: Bool {
+        !filteredHistory.isEmpty && filteredHistory.allSatisfy { selectedIDs.contains($0.id) }
+    }
+
+    private var isBatchRunning: Bool {
+        batchTask != nil
+    }
+
     var body: some View {
         Group {
             if model.history.isEmpty && model.unsent.isEmpty {
@@ -36,7 +62,7 @@ struct HistoryView: View {
                     .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
             } else {
                 List {
-                    if !filteredUnsent.isEmpty {
+                    if !isSelecting && !filteredUnsent.isEmpty {
                         Section {
                             ForEach(filteredUnsent) { take in
                                 VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
@@ -88,26 +114,36 @@ struct HistoryView: View {
                     } else {
                         Section {
                             ForEach(filteredHistory) { entry in
-                                NavigationLink {
-                                    HistoryDetail(model: model, entry: entry)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
-                                        HStack {
-                                            VoxtBadge(entry.feature.label)
-                                            Spacer()
-                                            Text(HistoryTimeFormat.rowSummary(date: entry.date, seconds: entry.seconds, chinese: showsChinese))
-                                                .voxtText(.caption)
-                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                if isSelecting {
+                                    Button {
+                                        toggleSelection(entry.id)
+                                    } label: {
+                                        HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+                                            Image(systemName: selectedIDs.contains(entry.id) ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 20, weight: .medium))
+                                                .foregroundStyle(
+                                                    selectedIDs.contains(entry.id)
+                                                        ? theme.colors.ink.color
+                                                        : theme.colors.textMuted.color
+                                                )
+                                                .padding(.top, 2)
+
+                                            historyRowContent(entry)
                                         }
-                                        Text(entry.title.isEmpty ? entry.result : entry.title)
-                                            .voxtText(.body)
-                                            .foregroundStyle(theme.colors.textPrimary.color)
-                                            .lineLimit(3)
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.vertical, VoxtSpacing.sp1)
+                                    .buttonStyle(.plain)
+                                    .disabled(isBatchRunning)
+                                } else {
+                                    NavigationLink {
+                                        HistoryDetail(model: model, entry: entry)
+                                    } label: {
+                                        historyRowContent(entry)
+                                    }
                                 }
                             }
                             .onDelete { offsets in
+                                guard !isSelecting else { return }
                                 let current = filteredHistory
                                 let ids = Set(offsets.compactMap { current.indices.contains($0) ? current[$0].id : nil })
                                 if !ids.isEmpty { model.deleteHistory(ids) }
@@ -124,19 +160,349 @@ struct HistoryView: View {
                             .background(theme.colors.groupedCanvas.color)
                     }
                 }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if isSelecting {
+                        selectionActionBar
+                    }
+                }
             }
         }
         .searchable(text: $search, prompt: L("Search history"))
-        .navigationTitle(L("History"))
+        .navigationTitle(isSelecting ? L("%d selected", selectedEntries.count) : L("History"))
         .toolbar {
             if !model.history.isEmpty {
-                Button(L("Clear"), role: .destructive) { confirmClear = true }
+                if isSelecting {
+                    ToolbarItem(placement: Self.leadingPlacement) {
+                        Button(allFilteredSelected ? L("Deselect all") : L("Select all")) {
+                            VoxtHaptics.selection()
+                            if allFilteredSelected {
+                                selectedIDs.removeAll()
+                            } else {
+                                selectedIDs = Set(filteredHistory.map(\.id))
+                            }
+                        }
+                        .disabled(isBatchRunning)
+                    }
+
+                    ToolbarItemGroup(placement: Self.trailingPlacement) {
+                        Menu {
+                            Button(role: .destructive) {
+                                confirmClearStep1 = true
+                            } label: {
+                                Label(L("Clear all history…"), systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .disabled(isBatchRunning)
+                        .accessibilityIdentifier("history.selection.more")
+
+                        Button(L("Done")) {
+                            exitSelection()
+                        }
+                        .fontWeight(.semibold)
+                        .disabled(isBatchRunning)
+                        .accessibilityIdentifier("history.selection.done")
+                    }
+                } else {
+                    ToolbarItem(placement: Self.trailingPlacement) {
+                        Button(L("Select")) {
+                            VoxtHaptics.selection()
+                            isSelecting = true
+                            selectedIDs.removeAll()
+                            feedbackNotice = nil
+                        }
+                        .accessibilityIdentifier("history.select")
+                    }
+                }
             }
         }
-        .confirmationDialog(L("Delete the whole history?"), isPresented: $confirmClear, titleVisibility: .visible) {
-            Button(L("Delete all"), role: .destructive) { model.clearHistory() }
+        .confirmationDialog(
+            L("Delete %d selected items?", selectedEntries.count),
+            isPresented: $confirmDeleteSelected,
+            titleVisibility: .visible
+        ) {
+            Button(L("Delete %d items", selectedEntries.count), role: .destructive) {
+                let ids = Set(selectedEntries.map(\.id))
+                model.deleteHistory(ids)
+                selectedIDs.subtract(ids)
+                if model.history.isEmpty {
+                    exitSelection()
+                }
+            }
         }
-        .onAppear { model.reloadHistory() }
+        .confirmationDialog(
+            L("Delete the whole history?"),
+            isPresented: $confirmClearStep1,
+            titleVisibility: .visible
+        ) {
+            Button(L("Continue…"), role: .destructive) {
+                confirmClearStep2 = true
+            }
+        } message: {
+            Text(L("This will remove all %d transcripts and saved recordings.", model.history.count))
+        }
+        .alert(L("Confirm delete all?"), isPresented: $confirmClearStep2) {
+            Button(L("Cancel"), role: .cancel) {}
+            Button(L("Delete all"), role: .destructive) {
+                model.clearHistory()
+                exitSelection()
+            }
+        } message: {
+            Text(L("All %d items will be permanently deleted and cannot be undone.", model.history.count))
+        }
+        .sheet(isPresented: $showExportSheet) {
+            HistoryExportSheet(model: model, entries: selectedEntries)
+        }
+        .onAppear {
+            model.ingestPendingKeyboardHistory()
+            model.reloadHistory()
+        }
+        .onDisappear {
+            batchTask?.cancel()
+            batchTask = nil
+        }
+        .onChange(of: model.history.count) { _, newCount in
+            if newCount == 0 && isSelecting {
+                exitSelection()
+            }
+        }
+    }
+
+    private func historyRowContent(_ entry: HistoryEntry) -> some View {
+        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+            HStack(spacing: 6) {
+                VoxtBadge(entry.feature.label)
+                if model.hasAudio(for: entry) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(theme.colors.textMuted.color)
+                }
+                Spacer()
+                Text(HistoryTimeFormat.rowSummary(date: entry.date, seconds: entry.seconds, chinese: showsChinese))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+            Text(entry.title.isEmpty ? entry.result : entry.title)
+                .voxtText(.body)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, VoxtSpacing.sp1)
+    }
+
+    private var selectionActionBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+
+            VStack(spacing: 8) {
+                if let batchStatusText {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .tint(theme.colors.ink.color)
+                            .controlSize(.small)
+                        Text(batchStatusText)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .lineLimit(1)
+                        Spacer()
+                        Button(L("Cancel")) {
+                            batchTask?.cancel()
+                            batchTask = nil
+                            self.batchStatusText = nil
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                } else if let feedbackNotice {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(theme.colors.ink.color)
+                        Text(feedbackNotice)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                }
+
+                HStack(spacing: 2) {
+                    batchActionButton(
+                        symbol: "doc.on.doc",
+                        title: L("Copy"),
+                        disabled: selectedEntries.isEmpty || isBatchRunning
+                    ) {
+                        copySelected()
+                    }
+                    .accessibilityIdentifier("history.batch.copy")
+
+                    batchActionButton(
+                        symbol: "square.and.arrow.up",
+                        title: L("Export"),
+                        disabled: selectedEntries.isEmpty || isBatchRunning
+                    ) {
+                        showExportSheet = true
+                    }
+                    .accessibilityIdentifier("history.batch.export")
+
+                    batchActionButton(
+                        symbol: "waveform.badge.magnifyingglass",
+                        title: L("Re-transcribe"),
+                        disabled: selectedAudioCount == 0 || isBatchRunning
+                    ) {
+                        startBatchRetranscribe()
+                    }
+                    .accessibilityIdentifier("history.batch.retranscribe")
+
+                    batchActionButton(
+                        symbol: "sparkles",
+                        title: L("Re-process"),
+                        disabled: selectedEntries.isEmpty || isBatchRunning
+                    ) {
+                        startBatchReprocess()
+                    }
+                    .accessibilityIdentifier("history.batch.reprocess")
+
+                    batchActionButton(
+                        symbol: "trash",
+                        title: L("Delete"),
+                        destructive: true,
+                        disabled: selectedEntries.isEmpty || isBatchRunning
+                    ) {
+                        confirmDeleteSelected = true
+                    }
+                    .accessibilityIdentifier("history.batch.delete")
+                }
+                .padding(.horizontal, 6)
+                .padding(.top, (batchStatusText == nil && feedbackNotice == nil) ? 8 : 2)
+                .padding(.bottom, 8)
+            }
+            .voxtReadableColumn()
+        }
+        .background(theme.colors.elevatedCard.color.opacity(0.96))
+    }
+
+    private func batchActionButton(
+        symbol: String,
+        title: String,
+        destructive: Bool = false,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            VoxtHaptics.lightImpact()
+            action()
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16.5, weight: .medium))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(
+                disabled
+                    ? theme.colors.textMuted.color.opacity(0.45)
+                    : (destructive ? Color.red : theme.colors.textPrimary.color)
+            )
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private func toggleSelection(_ id: UUID) {
+        VoxtHaptics.selection()
+        feedbackNotice = nil
+        if selectedIDs.contains(id) {
+            selectedIDs.remove(id)
+        } else {
+            selectedIDs.insert(id)
+        }
+    }
+
+    private func exitSelection() {
+        batchTask?.cancel()
+        batchTask = nil
+        batchStatusText = nil
+        feedbackNotice = nil
+        isSelecting = false
+        selectedIDs.removeAll()
+    }
+
+    private func copySelected() {
+        let text = HistoryExporter.combinedCopyText(entries: selectedEntries)
+        guard !text.isEmpty else { return }
+        Clipboard.copy(text)
+        VoxtHaptics.success()
+        feedbackNotice = L("Copied %d items", selectedEntries.count)
+    }
+
+    private func startBatchRetranscribe() {
+        let targets = selectedEntries
+        guard !targets.isEmpty else { return }
+        feedbackNotice = nil
+        batchTask = Task {
+            let summary = await model.batchRetranscribeHistory(targets) { current, total in
+                batchStatusText = L("Re-transcribing %d/%d…", current, total)
+            }
+            batchStatusText = nil
+            batchTask = nil
+            feedbackNotice = formatBatchSummary(summary)
+            if summary.succeeded > 0 { VoxtHaptics.success() }
+        }
+    }
+
+    private func startBatchReprocess() {
+        let targets = selectedEntries
+        guard !targets.isEmpty else { return }
+        feedbackNotice = nil
+        batchTask = Task {
+            let summary = await model.batchReprocessHistoryText(targets) { current, total in
+                batchStatusText = L("Re-processing %d/%d…", current, total)
+            }
+            batchStatusText = nil
+            batchTask = nil
+            feedbackNotice = formatBatchSummary(summary)
+            if summary.succeeded > 0 { VoxtHaptics.success() }
+        }
+    }
+
+    private static var leadingPlacement: ToolbarItemPlacement {
+        #if os(iOS)
+        .topBarLeading
+        #else
+        .navigation
+        #endif
+    }
+
+    private static var trailingPlacement: ToolbarItemPlacement {
+        #if os(iOS)
+        .topBarTrailing
+        #else
+        .primaryAction
+        #endif
+    }
+
+    private func formatBatchSummary(_ result: AppModel.BatchHistoryResult) -> String {
+        if result.failed > 0, let err = result.firstError {
+            return L("Updated %d, failed %d: %@", result.succeeded, result.failed, err)
+        }
+        if result.skipped > 0 {
+            return L("Updated %d (%d skipped without audio)", result.succeeded, result.skipped)
+        }
+        return L("Updated %d items", result.succeeded)
     }
 
     private var filterBar: some View {

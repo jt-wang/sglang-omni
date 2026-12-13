@@ -138,3 +138,87 @@ func TestResamplePCM1616kTo24kLength(t *testing.T) {
 		t.Fatalf("expected 4800 bytes (100 ms @ 24 kHz), got %d", len(out))
 	}
 }
+
+func TestRealtimeFinishDoesNotDropTrailingCommitWhenEarlierTurnCompletes(t *testing.T) {
+	turn1Committed := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "ok")
+
+		ctx := r.Context()
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.created"}`))
+		appends := 0
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var msg map[string]any
+			if err := json.Unmarshal(data, &msg); err != nil {
+				continue
+			}
+			switch msg["type"] {
+			case "input_audio_buffer.append":
+				appends++
+				if appends == 1 {
+					// Server VAD commits turn 1, but its transcript will arrive AFTER Finish sends commit for turn 2.
+					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input_audio_buffer.committed","item_id":"item_1"}`))
+					close(turn1Committed)
+				}
+			case "input_audio_buffer.commit":
+				// Simulate race: item_1 completes BEFORE item_2's committed event arrives!
+				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_1","transcript":"First part."}`))
+				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input_audio_buffer.committed","item_id":"item_2"}`))
+				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_2","transcript":"Second part."}`))
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client, err := New(asr.Config{
+		Endpoint:   srv.URL + "/v1/audio/transcriptions",
+		Model:      "gpt-4o-mini-transcribe",
+		Key:        "sk-test-key",
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	client.realtimeEndpoint = "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/realtime?intent=transcription"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := client.Open(ctx, asr.StreamRequest{SampleRate: 16000, Lang: "en"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer stream.Close()
+
+	chunk := make([]byte, 16000*2/5)
+	if err := stream.Send(chunk); err != nil {
+		t.Fatalf("Send 1: %v", err)
+	}
+	<-turn1Committed
+	if err := stream.Send(chunk); err != nil {
+		t.Fatalf("Send 2: %v", err)
+	}
+	if err := stream.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	var gotFinal string
+	for ev := range stream.Events() {
+		if ev.Kind == asr.EventFinal {
+			gotFinal = ev.Result.Text
+		} else if ev.Kind == asr.EventError {
+			t.Fatalf("unexpected error: %v", ev.Err)
+		}
+	}
+	if gotFinal != "First part. Second part." {
+		t.Fatalf("expected both turns preserved across commit race, got %q", gotFinal)
+	}
+}

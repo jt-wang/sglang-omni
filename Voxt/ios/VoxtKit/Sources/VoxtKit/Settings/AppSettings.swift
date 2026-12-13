@@ -110,19 +110,25 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var terms: [Term] = []
     }
 
-    /// Developer / power-user fine-tuning options (hidden by default; unlocked from Settings).
+    /// Developer / power-user fine-tuning options (accessible directly from Settings).
     public struct Developer: Codable, Equatable, Sendable {
         public init() {}
 
-        /// Whether the Developer section is visible in Settings.
+        /// Legacy flag preserved for backward compatibility; Developer Options are now directly accessible.
         public var enabled = false
         /// Streams audio to the ASR engine during recording when supported.
         public var liveStreamingEnabled = true
         /// Pre-runs LLM cleanup on speech pauses and at Stop to hide latency.
         public var speculativeHeadStartEnabled = true
+        /// Uses OpenAI Predicted Outputs for faster transcribe cleanup on gpt-4.1* / gpt-4o*.
+        public var predictedOutputsEnabled = true
         /// Experimental isolated in-keyboard WebKit audio capture (default OFF;
         /// falls back automatically to container-app Route A whenever unavailable).
         public var experimentalInKeyboardMic = false
+        /// Optional full raw system prompt override for Transcribe (empty = shared built-in template).
+        public var transcribeSystemPromptOverride = ""
+        /// Optional full raw system prompt override for Translate (empty = shared built-in template).
+        public var translateSystemPromptOverride = ""
     }
 
     public static let currentVersion = 2

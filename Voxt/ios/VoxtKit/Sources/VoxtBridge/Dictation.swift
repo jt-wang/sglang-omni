@@ -127,6 +127,17 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     public var mainLanguage: String
     public var dictionaryTerms: [String]
     public var dictionaryNotes: String
+    public var liveStreamingEnabled: Bool
+    public var speculativeHeadStartEnabled: Bool
+    public var predictedOutputsEnabled: Bool
+    public var archiveAudio: Bool
+    public var includeDiagnosticsText: Bool
+    /// Pre-rendered Go `internal/compose` system prompts synced from the main app so the
+    /// lightweight keyboard extension runs 100% identical desktop/Route-A prompts with 0 MB Go overhead.
+    public var transcribeSystemPromptZH: String
+    public var transcribeSystemPromptEN: String
+    public var translateSystemPromptZH: String
+    public var translateSystemPromptEN: String
 
     public init(
         enabled: Bool = false,
@@ -150,7 +161,16 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         translatePrompt: String = "",
         mainLanguage: String = "en",
         dictionaryTerms: [String] = [],
-        dictionaryNotes: String = ""
+        dictionaryNotes: String = "",
+        liveStreamingEnabled: Bool = true,
+        speculativeHeadStartEnabled: Bool = true,
+        predictedOutputsEnabled: Bool = true,
+        archiveAudio: Bool = true,
+        includeDiagnosticsText: Bool = false,
+        transcribeSystemPromptZH: String = "",
+        transcribeSystemPromptEN: String = "",
+        translateSystemPromptZH: String = "",
+        translateSystemPromptEN: String = ""
     ) {
         self.enabled = enabled
         self.speechEngine = speechEngine
@@ -174,6 +194,50 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         self.mainLanguage = mainLanguage
         self.dictionaryTerms = dictionaryTerms
         self.dictionaryNotes = dictionaryNotes
+        self.liveStreamingEnabled = liveStreamingEnabled
+        self.speculativeHeadStartEnabled = speculativeHeadStartEnabled
+        self.predictedOutputsEnabled = predictedOutputsEnabled
+        self.archiveAudio = archiveAudio
+        self.includeDiagnosticsText = includeDiagnosticsText
+        self.transcribeSystemPromptZH = transcribeSystemPromptZH
+        self.transcribeSystemPromptEN = transcribeSystemPromptEN
+        self.translateSystemPromptZH = translateSystemPromptZH
+        self.translateSystemPromptEN = translateSystemPromptEN
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        speechEngine = try c.decodeIfPresent(String.self, forKey: .speechEngine) ?? "onDevice"
+        speechPreset = try c.decodeIfPresent(String.self, forKey: .speechPreset) ?? "openai"
+        speechEndpoint = try c.decodeIfPresent(String.self, forKey: .speechEndpoint) ?? ""
+        speechModel = try c.decodeIfPresent(String.self, forKey: .speechModel) ?? ""
+        speechKeyAccount = try c.decodeIfPresent(String.self, forKey: .speechKeyAccount) ?? "asr.remote"
+        speechKeyOptional = try c.decodeIfPresent(Bool.self, forKey: .speechKeyOptional) ?? false
+        speechLanguage = try c.decodeIfPresent(String.self, forKey: .speechLanguage)
+        llmPreset = try c.decodeIfPresent(String.self, forKey: .llmPreset) ?? "openai"
+        llmBaseURL = try c.decodeIfPresent(String.self, forKey: .llmBaseURL) ?? ""
+        llmModel = try c.decodeIfPresent(String.self, forKey: .llmModel) ?? ""
+        llmKeyAccount = try c.decodeIfPresent(String.self, forKey: .llmKeyAccount) ?? "llm.openai"
+        llmKeyOptional = try c.decodeIfPresent(Bool.self, forKey: .llmKeyOptional) ?? false
+        transcribeCleanup = try c.decodeIfPresent(Bool.self, forKey: .transcribeCleanup) ?? true
+        transcribeStructure = try c.decodeIfPresent(Bool.self, forKey: .transcribeStructure) ?? true
+        transcribePrompt = try c.decodeIfPresent(String.self, forKey: .transcribePrompt) ?? ""
+        translateCleanup = try c.decodeIfPresent(Bool.self, forKey: .translateCleanup) ?? true
+        translateTargetLanguage = try c.decodeIfPresent(String.self, forKey: .translateTargetLanguage) ?? "en"
+        translatePrompt = try c.decodeIfPresent(String.self, forKey: .translatePrompt) ?? ""
+        mainLanguage = try c.decodeIfPresent(String.self, forKey: .mainLanguage) ?? "en"
+        dictionaryTerms = try c.decodeIfPresent([String].self, forKey: .dictionaryTerms) ?? []
+        dictionaryNotes = try c.decodeIfPresent(String.self, forKey: .dictionaryNotes) ?? ""
+        liveStreamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveStreamingEnabled) ?? true
+        speculativeHeadStartEnabled = try c.decodeIfPresent(Bool.self, forKey: .speculativeHeadStartEnabled) ?? true
+        predictedOutputsEnabled = try c.decodeIfPresent(Bool.self, forKey: .predictedOutputsEnabled) ?? true
+        archiveAudio = try c.decodeIfPresent(Bool.self, forKey: .archiveAudio) ?? true
+        includeDiagnosticsText = try c.decodeIfPresent(Bool.self, forKey: .includeDiagnosticsText) ?? false
+        transcribeSystemPromptZH = try c.decodeIfPresent(String.self, forKey: .transcribeSystemPromptZH) ?? ""
+        transcribeSystemPromptEN = try c.decodeIfPresent(String.self, forKey: .transcribeSystemPromptEN) ?? ""
+        translateSystemPromptZH = try c.decodeIfPresent(String.self, forKey: .translateSystemPromptZH) ?? ""
+        translateSystemPromptEN = try c.decodeIfPresent(String.self, forKey: .translateSystemPromptEN) ?? ""
     }
 
     /// True only when the toggle is ON and a remote HTTP OpenAI-compatible
@@ -187,6 +251,51 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         }
         let trimmed = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://")
+    }
+}
+
+/// Completed or failed in-keyboard dictation queued in the shared App Group so the main app
+/// imports it into History (or Unsent/Failed takes for 1-tap Retry when `failedError` is set).
+public struct PendingKeyboardHistoryItem: Codable, Equatable, Sendable {
+    public var id: UUID
+    public var date: Date
+    public var feature: DictationFeature
+    public var speech: String
+    public var result: String
+    public var warning: String
+    public var seconds: Double
+    public var audioFileName: String?
+    /// Non-nil when transcription failed after audio was captured; imported as a failed Take for Retry.
+    public var failedError: String?
+    /// Measured 10th-percentile acoustic noise floor (dBFS), for real environment insights.
+    public var noiseFloorDB: Double?
+    /// Measured 90th-percentile speech level (dBFS), for real whisper/quiet-speech insights.
+    public var speechLevelDB: Double?
+
+    public init(
+        id: UUID = UUID(),
+        date: Date = Date(),
+        feature: DictationFeature,
+        speech: String,
+        result: String,
+        warning: String = "",
+        seconds: Double = 0,
+        audioFileName: String? = nil,
+        failedError: String? = nil,
+        noiseFloorDB: Double? = nil,
+        speechLevelDB: Double? = nil
+    ) {
+        self.id = id
+        self.date = date
+        self.feature = feature
+        self.speech = speech
+        self.result = result
+        self.warning = warning
+        self.seconds = seconds
+        self.audioFileName = audioFileName
+        self.failedError = failedError
+        self.noiseFloorDB = noiseFloorDB
+        self.speechLevelDB = speechLevelDB
     }
 }
 
@@ -258,6 +367,8 @@ public final class DictationChannel: @unchecked Sendable {
     private let knownTermsURL: URL
     private let correctionHistoryURL: URL
     private let pendingAutoRecordURL: URL
+    private let pendingHistoryURL: URL
+    private let pendingHistoryAudioDir: URL
 
     public init(directory: URL, name: String) {
         self.directory = directory
@@ -274,6 +385,8 @@ public final class DictationChannel: @unchecked Sendable {
         knownTermsURL = directory.appendingPathComponent("known_terms.json")
         correctionHistoryURL = directory.appendingPathComponent("correction_history.json")
         pendingAutoRecordURL = directory.appendingPathComponent("pending_auto_record.json")
+        pendingHistoryURL = directory.appendingPathComponent("pending_history.json")
+        pendingHistoryAudioDir = directory.appendingPathComponent("pending_history_audio", isDirectory: true)
     }
 
     private struct ResultAck: Codable {
@@ -522,6 +635,75 @@ public final class DictationChannel: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try? FileManager.default.removeItem(at: pendingAutoRecordURL)
+    }
+
+    // MARK: - In-Keyboard History Sync
+
+    /// Queues a completed in-keyboard dictation (with optional 16 kHz mono PCM16 audio)
+    /// in the shared App Group so the main app imports it into History.
+    public func appendPendingHistory(_ item: PendingKeyboardHistoryItem, pcm16: Data? = nil) {
+        lock.lock()
+        var entry = item
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        let options: Data.WritingOptions = .atomic
+        #endif
+        if let pcm16, !pcm16.isEmpty {
+            let fileName = "\(entry.id.uuidString).pcm"
+            do {
+                try FileManager.default.createDirectory(at: pendingHistoryAudioDir, withIntermediateDirectories: true)
+                let audioURL = pendingHistoryAudioDir.appendingPathComponent(fileName)
+                try pcm16.write(to: audioURL, options: options)
+                entry.audioFileName = fileName
+            } catch {
+                entry.audioFileName = nil
+            }
+        }
+        var pending: [PendingKeyboardHistoryItem] = []
+        if let data = try? Data(contentsOf: pendingHistoryURL),
+           let decoded = try? decoder.decode([PendingKeyboardHistoryItem].self, from: data) {
+            pending = decoded
+        }
+        pending.append(entry)
+        if pending.count > 100 {
+            let dropped = pending.prefix(pending.count - 100)
+            for old in dropped {
+                if let name = old.audioFileName {
+                    try? FileManager.default.removeItem(at: pendingHistoryAudioDir.appendingPathComponent(name))
+                }
+            }
+            pending.removeFirst(pending.count - 100)
+        }
+        if let data = try? encoder.encode(pending) {
+            if !directoryCreated {
+                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                directoryCreated = true
+            }
+            try? data.write(to: pendingHistoryURL, options: options)
+        }
+        lock.unlock()
+        post(.command)
+    }
+
+    /// Atomically drains all queued in-keyboard history entries and their optional PCM16 audio.
+    public func drainPendingHistory() -> [(item: PendingKeyboardHistoryItem, pcm16: Data?)] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: pendingHistoryURL),
+              let items = try? decoder.decode([PendingKeyboardHistoryItem].self, from: data) else {
+            return []
+        }
+        try? FileManager.default.removeItem(at: pendingHistoryURL)
+        return items.map { item in
+            var pcm: Data?
+            if let name = item.audioFileName {
+                let url = pendingHistoryAudioDir.appendingPathComponent(name)
+                pcm = try? Data(contentsOf: url)
+                try? FileManager.default.removeItem(at: url)
+            }
+            return (item: item, pcm16: pcm)
+        }
     }
 
     /// Calls handler, on the main queue, whenever the other side posts

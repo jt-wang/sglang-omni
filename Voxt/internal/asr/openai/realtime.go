@@ -117,8 +117,8 @@ func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, e
 					"turn_detection": map[string]any{
 						"type":                "server_vad",
 						"threshold":           0.45,
-						"prefix_padding_ms":   300,
-						"silence_duration_ms": 700,
+						"prefix_padding_ms":   250,
+						"silence_duration_ms": 450,
 					},
 				},
 			},
@@ -166,6 +166,7 @@ type realtimeStream struct {
 	deltas          map[string]string
 	uncommittedPCM  int
 	finishing       bool
+	commitPending   bool
 	awaitingItemID  string
 	closed          bool
 	startedAt       time.Time
@@ -216,7 +217,11 @@ func (s *realtimeStream) Finish() error {
 	s.finishing = true
 	s.finishAt = time.Now()
 	needCommit := s.uncommittedPCM >= realtimeCommitMinPCM
+	if needCommit {
+		s.commitPending = true
+	}
 	hasText := strings.TrimSpace(s.joinedLocked()) != ""
+	allDone := s.allItemsCompletedLocked()
 	s.mu.Unlock()
 
 	if needCommit {
@@ -229,7 +234,7 @@ func (s *realtimeStream) Finish() error {
 			s.emitFinalAndClose()
 			return nil
 		}
-	} else if hasText {
+	} else if hasText && allDone {
 		// All speech was already committed and transcribed by server VAD during pauses!
 		s.emitFinalAndClose()
 		return nil
@@ -310,6 +315,15 @@ func (s *realtimeStream) trackItemLocked(id string) {
 		s.seenItem[id] = true
 		s.itemOrder = append(s.itemOrder, id)
 	}
+}
+
+func (s *realtimeStream) allItemsCompletedLocked() bool {
+	for _, id := range s.itemOrder {
+		if _, ok := s.completed[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *realtimeStream) joinedLocked() string {
@@ -401,6 +415,7 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 			s.uncommittedPCM = 0
 			s.trackItemLocked(ev.ItemID)
 			if s.finishing {
+				s.commitPending = false
 				s.awaitingItemID = ev.ItemID
 			}
 			s.mu.Unlock()
@@ -420,7 +435,7 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 			s.trackItemLocked(ev.ItemID)
 			s.completed[ev.ItemID] = strings.TrimSpace(ev.Transcript)
 			full := strings.TrimSpace(s.joinedLocked())
-			shouldFinish := s.finishing && (s.awaitingItemID == "" || s.awaitingItemID == ev.ItemID)
+			shouldFinish := s.finishing && !s.commitPending && s.allItemsCompletedLocked() && (s.awaitingItemID == "" || s.awaitingItemID == ev.ItemID)
 			s.mu.Unlock()
 			if full != "" {
 				s.tryEmit(asr.Event{Kind: asr.EventPiece, Text: full})
@@ -439,8 +454,15 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 			}
 			// Ignore harmless commit-empty error at Finish when earlier VAD turns already finished.
 			if code == "input_audio_buffer_commit_empty" {
-				s.emitFinalAndClose()
-				return
+				s.mu.Lock()
+				s.commitPending = false
+				canFinish := s.allItemsCompletedLocked()
+				s.mu.Unlock()
+				if canFinish {
+					s.emitFinalAndClose()
+					return
+				}
+				continue
 			}
 			s.tryEmit(asr.Event{
 				Kind: asr.EventError,

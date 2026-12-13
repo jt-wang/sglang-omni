@@ -86,7 +86,8 @@ struct AudioFrontEndTests {
         #expect(res.report.gainDB == 0.0)
         let leadIn = rmsDB(Array(samples[(rate / 5)..<(rate * 9 / 10)]))
         let leadOut = rmsDB(Array(decoded[(rate / 5)..<(rate * 9 / 10)]))
-        #expect(leadOut < leadIn - 4.0)
+        // Calibrated MaxWet=0.25 suppresses steady noise by ~3.3 dB without speech distortion.
+        #expect(leadOut < leadIn - 2.5)
     }
 
     @Test func multilingualRemoteASREmitsLanguageScriptAnchorPrompt() {

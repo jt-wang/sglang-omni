@@ -44,6 +44,7 @@ public protocol CoreService: Sendable {
     func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult
     func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult
     func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult
+    func composePrompts(_ request: ComposePromptsRequest) async throws -> ComposePromptsResult
 }
 
 public extension CoreService {
@@ -69,6 +70,10 @@ public extension CoreService {
 
     func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
         AudioCleanResult(pcmBase64: request.pcmBase64)
+    }
+
+    func composePrompts(_ request: ComposePromptsRequest) async throws -> ComposePromptsResult {
+        ComposePromptsResult()
     }
 }
 
@@ -117,6 +122,10 @@ public struct VoxtCore: CoreService {
 
     public func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult {
         try await call("speech.stream.push", request)
+    }
+
+    public func composePrompts(_ request: ComposePromptsRequest) async throws -> ComposePromptsResult {
+        try await call("compose.prompts", request)
     }
 
     public func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult {

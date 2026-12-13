@@ -35,4 +35,11 @@ public protocol InKeyboardVoiceBackend: AnyObject {
 
     /// Tears down any lazily allocated resources (e.g. when the toggle is turned off).
     func teardown()
+
+    /// Optional live transcript updates while capturing in-keyboard.
+    func setPartialHandler(_ handler: (@MainActor (String) -> Void)?)
+}
+
+public extension InKeyboardVoiceBackend {
+    func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {}
 }

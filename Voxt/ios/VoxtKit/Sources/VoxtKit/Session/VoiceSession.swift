@@ -58,7 +58,7 @@ public struct SessionEnvironment: Sendable {
     /// How often live PCM chunks are forwarded to the active streaming ASR session.
     public var streamInterval: Duration = .milliseconds(200)
     /// Silence pause before launching a speculative background cleanup on the current partial transcript.
-    public var headStartPauseDuration: Duration = .milliseconds(900)
+    public var headStartPauseDuration: Duration = .milliseconds(350)
     /// Privacy-tiered diagnostics logger (no-op when disabled).
     public var diagnostics: DiagnosticsLog = .shared
 
@@ -138,6 +138,8 @@ public final class VoiceSession: ObservableObject {
     private var liveStreamFailed = false
     private var streamSent = 0
     private var speculative: SpeculativeCleaner?
+    private var latestNoiseFloorDB: Double?
+    private var latestSpeechLevelDB: Double?
     private var headStartTask: Task<Void, Never>?
     private var latestPartial = ""
     private var loggedFirstPartial = false
@@ -316,10 +318,13 @@ public final class VoiceSession: ObservableObject {
             "streaming": activeLiveStream != nil && !streamBroken ? "true" : "false",
             "partial": stopPartial,
         ])
+        let captureFields = DiagnosticsLog.analyzeRawAudio(recording.samples)
+        latestNoiseFloorDB = captureFields["p10FloorDB"].flatMap(Double.init)
+        latestSpeechLevelDB = captureFields["p90SpeechDB"].flatMap(Double.init)
         if env.diagnostics.currentConfig().enabled {
-            var captureFields = DiagnosticsLog.analyzeRawAudio(recording.samples)
-            captureFields["engine"] = snapshot.speech.engine.rawValue
-            env.diagnostics.record(.audio, "audio.capture", durationMs: recordMs, fields: captureFields)
+            var fields = captureFields
+            fields["engine"] = snapshot.speech.engine.rawValue
+            env.diagnostics.record(.audio, "audio.capture", durationMs: recordMs, fields: fields)
             env.diagnostics.saveRawAudioSnapshot(samples: recording.samples)
         }
         // Stop-time HeadStart: overlap ASR finalization with speculative LLM cleanup when we already have a partial.
@@ -890,7 +895,8 @@ public final class VoiceSession: ObservableObject {
     @discardableResult
     private func keep(speech text: String, request: ProcessRequest, audioID: UUID? = nil) -> Bool {
         let entry = HistoryEntry(feature: feature, speech: text, source: feature == .transcribe ? "" : (request.typed == true || feature == .rewrite ? request.text : ""),
-                                 result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started), audioID: audioID)
+                                 result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started), audioID: audioID,
+                                 noiseFloorDB: latestNoiseFloorDB, speechLevelDB: latestSpeechLevelDB)
         do {
             try env.history.add(entry)
             onHistoryChange?()
@@ -913,11 +919,13 @@ public final class VoiceSession: ObservableObject {
         switch feature {
         case .transcribe:
             let f = settings.transcribe
-            request.feature = CoreFeature(cleanup: f.cleanup, structure: f.structure, prompt: f.prompt)
+            let override = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            request.feature = CoreFeature(cleanup: f.cleanup, structure: f.structure, prompt: f.prompt, systemOverride: override.isEmpty ? nil : override)
             request.snippets = settings.snippets
         case .translate:
             let f = settings.translate
-            request.feature = CoreFeature(cleanup: f.cleanup, prompt: f.prompt)
+            let override = settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            request.feature = CoreFeature(cleanup: f.cleanup, prompt: f.prompt, systemOverride: override.isEmpty ? nil : override)
             request.targetLanguage = f.targetLanguage
             if speech.isEmpty {
                 (request.text, request.typed) = (typed, true)

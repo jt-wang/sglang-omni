@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -87,27 +88,75 @@ func baseInput(req ProcessRequest) compose.Input {
 	}
 }
 
-// appendNaturalStructureGuidance appends a cache-stable natural-flow and
-// length-adaptive paragraphing layer when Structure is enabled for Transcribe,
-// so output is immediately ready to send while preserving the speaker's voice.
-func appendNaturalStructureGuidance(out compose.Output, structure bool) compose.Output {
-	if !structure {
-		return out
+// ComposePromptsRequest renders the exact shared Go `internal/compose` system prompts
+// for the user's current settings so the lightweight iOS keyboard extension can reuse
+// byte-for-byte desktop/Route-A prompts without linking the Go runtime, and Developer
+// Options can display/inspect the exact active templates.
+type ComposePromptsRequest struct {
+	MainLanguage      string   `json:"mainLanguage,omitempty"`
+	OtherLanguages    []string `json:"otherLanguages,omitempty"`
+	TranscribeCleanup bool     `json:"transcribeCleanup"`
+	TranscribeStruct  bool     `json:"transcribeStructure"`
+	TranscribePrompt  string   `json:"transcribePrompt,omitempty"`
+	TranslateCleanup  bool     `json:"translateCleanup"`
+	TranslateTarget   string   `json:"translateTarget,omitempty"`
+	TranslatePrompt   string   `json:"translatePrompt,omitempty"`
+	Notes             string   `json:"notes,omitempty"`
+	Terms             []Term   `json:"terms,omitempty"`
+}
+
+// ComposePromptsResult holds the rendered shared system prompts for both Chinese and
+// English template sets.
+type ComposePromptsResult struct {
+	TranscribeZH string `json:"transcribeZH"`
+	TranscribeEN string `json:"transcribeEN"`
+	TranslateZH  string `json:"translateZH"`
+	TranslateEN  string `json:"translateEN"`
+}
+
+// ComposePrompts builds the exact shared desktop/iOS system prompts for the given settings.
+func ComposePrompts(req ComposePromptsRequest) ComposePromptsResult {
+	buildOne := func(task compose.Task, lang string) string {
+		other := append([]string(nil), req.OtherLanguages...)
+		if lang == "zh" && !slices.Contains(other, "en") {
+			other = append(other, "en")
+		} else if lang == "en" && !slices.Contains(other, "zh") {
+			other = append(other, "zh")
+		}
+		in := compose.Input{
+			Task:           task,
+			Cleanup:        req.TranscribeCleanup,
+			Structure:      req.TranscribeStruct,
+			MainLanguage:   lang,
+			OtherLanguages: other,
+			TargetLanguage: req.TranslateTarget,
+			Dictionary:     req.Notes,
+			Glossary:       terms(req.Terms),
+			Text:           "sample",
+		}
+		if task == compose.Translate {
+			in.Cleanup = req.TranslateCleanup
+			if strings.TrimSpace(in.TargetLanguage) == "" {
+				in.TargetLanguage = "en"
+			}
+		}
+		out, err := compose.Build(in)
+		if err != nil {
+			return ""
+		}
+		if task == compose.Transcribe {
+			out = appendRules(out, req.TranscribePrompt)
+		} else if task == compose.Translate {
+			out = appendRules(out, req.TranslatePrompt)
+		}
+		return out.System
 	}
-	guidance := `Natural flow and paragraphing:
-- Shape the text the way the speaker would type it so it is ready to send as-is: keep their voice, perspective, and natural warmth while trimming verbal clutter and tightening loose spoken phrasing into clean, slightly polished prose—never stiff or robotic.
-- Adapt structure to length: keep short 1-2 sentence messages as a single tight paragraph (never over-split or add bullets); when the speaker moves across distinct thoughts, transitions, or points, insert blank lines between short readable paragraphs (typically 1-3 sentences each).
-- Use lists sparingly: keep conversational transitions ("first... second... also...") as natural paragraphs; use numbered ("1. 2. 3.") or "-" lists only for genuine enumerations of concrete items, checklists, or sequential steps.
-- Never add unasked headings, summaries, or bold formatting.`
-	if out.Language == compose.Chinese {
-		guidance = `自然成文与分段：
-- 按说话人自己亲手打字时的样子组织，做到生成即可直接发送：保留说话人的个人语气、看法和自然表达，去掉多余的口语填充和松散衔接，让句子干净流畅、略微正式但不僵硬、不带套话。
-- 篇幅自适应：一两句简短的话保持为单个紧凑段落，绝不强行拆行或加列表；包含多个意思、观点推进或话题转换时，用空行（双换行）自然分成简短易读的段落（每段通常 1～3 句），让文字有呼吸感。
-- 谨慎使用列表：对话式的承接（如“首先……其次……另外……最后……”）优先用空行分段，保持自然段落感；只有明确列举多项具体事项、清单或操作步骤时，才用“1. 2. 3.”或“- ”列表。
-- 不添加未说过的标题、总结或加粗格式，保留中英文之间空格。`
+	return ComposePromptsResult{
+		TranscribeZH: buildOne(compose.Transcribe, "zh"),
+		TranscribeEN: buildOne(compose.Transcribe, "en"),
+		TranslateZH:  buildOne(compose.Translate, "zh"),
+		TranslateEN:  buildOne(compose.Translate, "en"),
 	}
-	out.System = strings.TrimSpace(out.System) + "\n\n" + guidance
-	return out
 }
 
 // appendRules appends the user's additive rules ("Your rules" in the iOS UI)
@@ -177,9 +226,16 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		thinking = &llm.Thinking{Mode: llm.ThinkOff}
 	}
 	for i, p := range parts {
-		out := appendRules(appendNaturalStructureGuidance(p.Output, req.Feature.Structure), req.Feature.Prompt)
+		out := appendRules(p.Output, req.Feature.Prompt)
+		if override := strings.TrimSpace(req.Feature.SystemOverride); override != "" {
+			out.System = override
+		}
+		var prediction string
+		if inputChars >= 20 && !p.Custom() && strings.TrimSpace(req.Feature.SystemOverride) == "" {
+			prediction = "<output>\n" + p.Text + "\n</output>"
+		}
 		resp, err := backend.Chat(ctx, llm.Request{
-			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: inputChars, Thinking: thinking,
+			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: inputChars, Thinking: thinking, Prediction: prediction,
 		})
 		if ctx.Err() != nil {
 			return ProcessResult{}, ctx.Err()
@@ -232,13 +288,13 @@ func translate(ctx context.Context, backend chatter, req ProcessRequest) (Proces
 		in.Cleanup = req.Feature.Cleanup
 	}
 	in.Task, in.TargetLanguage, in.BackLanguage = compose.Translate, compose.TranslateInto(req.TargetLanguage, req.MainLanguage, in.Text), req.MainLanguage
-	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt)
+	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt, req.Feature.SystemOverride)
 	if err != nil {
 		return res, err
 	}
 	if compose.Untranslated(in.Text, answer.Content, in.TargetLanguage) && ctx.Err() == nil {
 		in.Strict = true
-		again, strict, err := ask(ctx, backend, in, req.Feature.Prompt)
+		again, strict, err := ask(ctx, backend, in, req.Feature.Prompt, req.Feature.SystemOverride)
 		if err != nil {
 			if ctx.Err() != nil {
 				return res, ctx.Err()
@@ -273,7 +329,7 @@ func rewrite(ctx context.Context, backend chatter, req ProcessRequest) (ProcessR
 		in.Previous = append(in.Previous, compose.Turn{Instruction: t.Instruction, Selection: t.Source, Answer: compose.Answer{Title: t.Title, Content: t.Answer}})
 	}
 	in.Answer = strings.TrimSpace(in.Text) == "" && len(in.Previous) == 0
-	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt)
+	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt, req.Feature.SystemOverride)
 	if err != nil {
 		return res, err
 	}
@@ -286,12 +342,15 @@ func rewrite(ctx context.Context, backend chatter, req ProcessRequest) (ProcessR
 
 // ask sends one Translate or Rewrite request and cleans its answer
 // (internal/session's ask, without the streaming).
-func ask(ctx context.Context, backend chatter, in compose.Input, rules string) (compose.Answer, ProcessResult, error) {
+func ask(ctx context.Context, backend chatter, in compose.Input, rules, systemOverride string) (compose.Answer, ProcessResult, error) {
 	out, err := compose.Build(in)
 	if err != nil {
 		return compose.Answer{}, ProcessResult{}, err
 	}
 	out = appendRules(out, rules)
+	if override := strings.TrimSpace(systemOverride); override != "" {
+		out.System = override
+	}
 	skill := llm.SkillTranslateText
 	if in.Task == compose.Rewrite {
 		skill = llm.SkillRewrite

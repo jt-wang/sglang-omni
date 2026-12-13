@@ -1,4 +1,151 @@
 import Foundation
+import VoxtBridge
+
+public enum DiagnosticsTimeRange: String, CaseIterable, Identifiable, Sendable {
+    case last5Minutes
+    case last30Minutes
+    case last2Hours
+    case today
+    case all
+
+    public var id: String { rawValue }
+
+    public func cutoffDate(from now: Date = Date(), calendar: Calendar = .current) -> Date? {
+        switch self {
+        case .last5Minutes:
+            return now.addingTimeInterval(-5 * 60)
+        case .last30Minutes:
+            return now.addingTimeInterval(-30 * 60)
+        case .last2Hours:
+            return now.addingTimeInterval(-2 * 60 * 60)
+        case .today:
+            return calendar.startOfDay(for: now)
+        case .all:
+            return nil
+        }
+    }
+}
+
+/// Non-secret snapshot of runtime settings attached to diagnostics exports.
+/// Prompt fields are stripped/omitted unless `DiagnosticsConfig.includePrompts` is true.
+public struct DiagnosticsConfigSnapshot: Codable, Equatable, Sendable {
+    public var speechEngine: String
+    public var speechPreset: String
+    public var speechModel: String
+    public var speechEndpoint: String
+    public var llmPreset: String
+    public var llmModel: String
+    public var llmBaseURL: String
+    public var mainLanguage: String
+    public var otherLanguages: [String]
+    public var transcribeCleanup: Bool
+    public var transcribeStructure: Bool
+    public var translateCleanup: Bool
+    public var translateTargetLanguage: String
+    public var dictionaryTermCount: Int
+    public var liveStreamingEnabled: Bool
+    public var speculativeHeadStartEnabled: Bool
+    public var predictedOutputsEnabled: Bool
+    public var experimentalInKeyboardMic: Bool
+    public var transcribeSystemPrompt: String?
+    public var translateSystemPrompt: String?
+    public var customTranscribeRules: String?
+    public var customTranslateRules: String?
+
+    public init(
+        speechEngine: String = "",
+        speechPreset: String = "",
+        speechModel: String = "",
+        speechEndpoint: String = "",
+        llmPreset: String = "",
+        llmModel: String = "",
+        llmBaseURL: String = "",
+        mainLanguage: String = "",
+        otherLanguages: [String] = [],
+        transcribeCleanup: Bool = true,
+        transcribeStructure: Bool = false,
+        translateCleanup: Bool = true,
+        translateTargetLanguage: String = "en",
+        dictionaryTermCount: Int = 0,
+        liveStreamingEnabled: Bool = true,
+        speculativeHeadStartEnabled: Bool = true,
+        predictedOutputsEnabled: Bool = true,
+        experimentalInKeyboardMic: Bool = false,
+        transcribeSystemPrompt: String? = nil,
+        translateSystemPrompt: String? = nil,
+        customTranscribeRules: String? = nil,
+        customTranslateRules: String? = nil
+    ) {
+        self.speechEngine = speechEngine
+        self.speechPreset = speechPreset
+        self.speechModel = speechModel
+        self.speechEndpoint = speechEndpoint
+        self.llmPreset = llmPreset
+        self.llmModel = llmModel
+        self.llmBaseURL = llmBaseURL
+        self.mainLanguage = mainLanguage
+        self.otherLanguages = otherLanguages
+        self.transcribeCleanup = transcribeCleanup
+        self.transcribeStructure = transcribeStructure
+        self.translateCleanup = translateCleanup
+        self.translateTargetLanguage = translateTargetLanguage
+        self.dictionaryTermCount = dictionaryTermCount
+        self.liveStreamingEnabled = liveStreamingEnabled
+        self.speculativeHeadStartEnabled = speculativeHeadStartEnabled
+        self.predictedOutputsEnabled = predictedOutputsEnabled
+        self.experimentalInKeyboardMic = experimentalInKeyboardMic
+        self.transcribeSystemPrompt = transcribeSystemPrompt
+        self.translateSystemPrompt = translateSystemPrompt
+        self.customTranscribeRules = customTranscribeRules
+        self.customTranslateRules = customTranslateRules
+    }
+
+    public init(
+        settings: AppSettings,
+        transcribeSystemPrompt: String? = nil,
+        translateSystemPrompt: String? = nil
+    ) {
+        self.init(
+            speechEngine: settings.speech.engine.rawValue,
+            speechPreset: settings.speech.preset,
+            speechModel: settings.speech.model,
+            speechEndpoint: settings.speech.endpoint,
+            llmPreset: settings.languageModel.preset,
+            llmModel: settings.languageModel.model,
+            llmBaseURL: settings.languageModel.baseURL,
+            mainLanguage: settings.mainLanguage(),
+            otherLanguages: settings.general.otherLanguages,
+            transcribeCleanup: settings.transcribe.cleanup,
+            transcribeStructure: settings.transcribe.structure,
+            translateCleanup: settings.translate.cleanup,
+            translateTargetLanguage: settings.translate.targetLanguage,
+            dictionaryTermCount: settings.activeTerms.count,
+            liveStreamingEnabled: settings.developer.liveStreamingEnabled,
+            speculativeHeadStartEnabled: settings.developer.speculativeHeadStartEnabled,
+            predictedOutputsEnabled: settings.developer.predictedOutputsEnabled,
+            experimentalInKeyboardMic: settings.developer.experimentalInKeyboardMic,
+            transcribeSystemPrompt: transcribeSystemPrompt ?? (settings.developer.transcribeSystemPromptOverride.isEmpty ? nil : settings.developer.transcribeSystemPromptOverride),
+            translateSystemPrompt: translateSystemPrompt ?? (settings.developer.translateSystemPromptOverride.isEmpty ? nil : settings.developer.translateSystemPromptOverride),
+            customTranscribeRules: settings.transcribe.prompt.isEmpty ? nil : settings.transcribe.prompt,
+            customTranslateRules: settings.translate.prompt.isEmpty ? nil : settings.translate.prompt
+        )
+    }
+
+    /// Returns a copy safe for diagnostics export: redacts URL credentials/secret
+    /// query parameters and strips prompt fields unless `includePrompts` is true.
+    public func sanitized(includePrompts: Bool) -> DiagnosticsConfigSnapshot {
+        var copy = self
+        copy.speechEndpoint = DiagnosticsLog.sanitizeURLForDiagnostics(copy.speechEndpoint)
+        copy.llmBaseURL = DiagnosticsLog.sanitizeURLForDiagnostics(copy.llmBaseURL)
+        if !includePrompts {
+            copy.transcribeSystemPrompt = nil
+            copy.translateSystemPrompt = nil
+            copy.customTranscribeRules = nil
+            copy.customTranslateRules = nil
+        }
+        return copy
+    }
+}
 
 public enum DiagnosticsCategory: String, Codable, Sendable {
     case app
@@ -98,7 +245,8 @@ public final class DiagnosticsLog: @unchecked Sendable {
         _ category: DiagnosticsCategory,
         _ name: String,
         durationMs: Int? = nil,
-        fields: [String: String] = [:]
+        fields: [String: String] = [:],
+        timestamp: Date = Date()
     ) {
         let cfg: DiagnosticsConfig = lock.withLock { config }
         guard cfg.enabled else { return }
@@ -119,6 +267,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
         }
 
         let event = DiagnosticsEvent(
+            timestamp: timestamp,
             category: category,
             name: name,
             durationMs: durationMs,
@@ -135,6 +284,30 @@ public final class DiagnosticsLog: @unchecked Sendable {
 
     public func events() -> [DiagnosticsEvent] {
         lock.withLock { buffer }
+    }
+
+    public func filteredEvents(
+        in timeRange: DiagnosticsTimeRange,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [DiagnosticsEvent] {
+        let allEvents = events()
+        guard let cutoff = timeRange.cutoffDate(from: now, calendar: calendar) else {
+            return allEvents
+        }
+        return allEvents.filter { $0.timestamp >= cutoff }
+    }
+
+    public static func filterKeyboardEvents(
+        _ entries: [DictationChannel.KeyboardDiagnosticEntry],
+        in timeRange: DiagnosticsTimeRange,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [DictationChannel.KeyboardDiagnosticEntry] {
+        guard let cutoff = timeRange.cutoffDate(from: now, calendar: calendar) else {
+            return entries
+        }
+        return entries.filter { $0.timestamp >= cutoff }
     }
 
     public var count: Int {
@@ -282,25 +455,263 @@ public final class DiagnosticsLog: @unchecked Sendable {
         return fields
     }
 
+    public struct AudioSnapshotReference: Equatable, Sendable {
+        public let archivePath: String
+        public let fileURL: URL
+        public let byteCount: Int
+        public let capturedAt: Date
+
+        public init(archivePath: String, fileURL: URL, byteCount: Int, capturedAt: Date) {
+            self.archivePath = archivePath
+            self.fileURL = fileURL
+            self.byteCount = byteCount
+            self.capturedAt = capturedAt
+        }
+    }
+
+    /// Returns all currently available opt-in WAV snapshots mapped to their bundle paths
+    /// (`audio/raw.wav`, `audio/cleaned.wav`, or `audio/<filename>.wav`).
+    public func audioSnapshotReferences() -> [AudioSnapshotReference] {
+        let cfg = currentConfig()
+        guard cfg.enabled, cfg.includeAudioDiagnostics else { return [] }
+        return lock.withLock {
+            Self.collectAudioSnapshotReferencesLocked(in: audioComparisonDir)
+        }
+    }
+
+    private static func collectAudioSnapshotReferencesLocked(in dir: URL) -> [AudioSnapshotReference] {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        var refs: [AudioSnapshotReference] = []
+        for fileURL in urls {
+            guard fileURL.pathExtension.lowercased() == "wav" else { continue }
+            let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])
+            if values?.isRegularFile == false { continue }
+            let filename = fileURL.lastPathComponent
+            let archivePath: String
+            switch filename {
+            case "voxt-last-raw.wav":
+                archivePath = "audio/raw.wav"
+            case "voxt-last-cleaned.wav":
+                archivePath = "audio/cleaned.wav"
+            default:
+                archivePath = "audio/\(filename)"
+            }
+            let size = values?.fileSize ?? (try? Data(contentsOf: fileURL).count) ?? 0
+            let capturedAt = values?.contentModificationDate ?? Date()
+            refs.append(AudioSnapshotReference(
+                archivePath: archivePath,
+                fileURL: fileURL,
+                byteCount: size,
+                capturedAt: capturedAt
+            ))
+        }
+
+        func sortOrder(_ path: String) -> (Int, String) {
+            switch path {
+            case "audio/raw.wav": return (0, path)
+            case "audio/cleaned.wav": return (1, path)
+            default: return (2, path)
+            }
+        }
+        return refs.sorted { sortOrder($0.archivePath) < sortOrder($1.archivePath) }
+    }
+
     public func exportReport(
         appVersion: String,
         osVersion: String,
         speechEngine: String,
-        llmPreset: String
+        llmPreset: String,
+        keyboardEvents: [DictationChannel.KeyboardDiagnosticEntry] = [],
+        timeRange: DiagnosticsTimeRange = .all,
+        snapshot: DiagnosticsConfigSnapshot? = nil,
+        now: Date = Date()
     ) -> String {
-        let (cfg, snapshot) = lock.withLock { (config, buffer) }
+        let (cfg, allEvents, audioRefs): (DiagnosticsConfig, [DiagnosticsEvent], [AudioSnapshotReference]) = lock.withLock {
+            let refs = (config.enabled && config.includeAudioDiagnostics)
+                ? Self.collectAudioSnapshotReferencesLocked(in: audioComparisonDir)
+                : []
+            return (config, buffer, refs)
+        }
+        return Self.renderReport(
+            cfg: cfg,
+            allEvents: allEvents,
+            audioRefs: audioRefs,
+            appVersion: appVersion,
+            osVersion: osVersion,
+            speechEngine: speechEngine,
+            llmPreset: llmPreset,
+            keyboardEvents: keyboardEvents,
+            timeRange: timeRange,
+            snapshot: snapshot,
+            now: now
+        )
+    }
+
+    /// Exports a single-file diagnostics bundle into `directory`:
+    /// - When audio snapshots exist OR `preferZip` is `true`, creates
+    ///   `voxt-diagnostics-<timestamp>.zip` containing `report.txt`, `config.json`,
+    ///   and any opt-in `audio/*.wav` snapshots.
+    /// - When text-only and `preferZip == false`, writes `voxt-diagnostics-<timestamp>.txt`.
+    public func exportBundle(
+        appVersion: String,
+        build: String = "",
+        osVersion: String = ProcessInfo.processInfo.operatingSystemVersionString,
+        speechSummary: String,
+        llmSummary: String,
+        keyboardEvents: [DictationChannel.KeyboardDiagnosticEntry] = [],
+        timeRange: DiagnosticsTimeRange = .all,
+        snapshot: DiagnosticsConfigSnapshot? = nil,
+        preferZip: Bool = true,
+        now: Date = Date(),
+        to directory: URL
+    ) throws -> URL {
+        let (cfg, allEvents, audioRefs): (DiagnosticsConfig, [DiagnosticsEvent], [AudioSnapshotReference]) = lock.withLock {
+            let refs = (config.enabled && config.includeAudioDiagnostics)
+                ? Self.collectAudioSnapshotReferencesLocked(in: audioComparisonDir)
+                : []
+            return (config, buffer, refs)
+        }
+
+        let formattedVersion: String
+        if build.isEmpty || appVersion.contains("(\(build))") {
+            formattedVersion = appVersion
+        } else {
+            formattedVersion = "\(appVersion) (\(build))"
+        }
+
+        let report = Self.renderReport(
+            cfg: cfg,
+            allEvents: allEvents,
+            audioRefs: audioRefs,
+            appVersion: formattedVersion,
+            osVersion: osVersion,
+            speechEngine: speechSummary,
+            llmPreset: llmSummary,
+            keyboardEvents: keyboardEvents,
+            timeRange: timeRange,
+            snapshot: snapshot,
+            now: now
+        )
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let stamp = Self.filenameTimestamp(from: now)
+
+        if !audioRefs.isEmpty || preferZip {
+            let effectiveSnapshot = (snapshot ?? DiagnosticsConfigSnapshot(
+                speechEngine: speechSummary,
+                llmPreset: llmSummary
+            )).sanitized(includePrompts: cfg.includePrompts)
+
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let configData = try encoder.encode(effectiveSnapshot)
+
+            var entries: [(name: String, data: Data)] = [
+                ("report.txt", Data(report.utf8)),
+                ("config.json", configData),
+            ]
+            for ref in audioRefs {
+                if let audioData = try? Data(contentsOf: ref.fileURL) {
+                    entries.append((ref.archivePath, audioData))
+                }
+            }
+
+            let zipURL = directory.appendingPathComponent("voxt-diagnostics-\(stamp).zip")
+            try ZipArchive.write(entries: entries, to: zipURL, modified: now)
+            return zipURL
+        } else {
+            let txtURL = directory.appendingPathComponent("voxt-diagnostics-\(stamp).txt")
+            try Data(report.utf8).write(to: txtURL, options: .atomic)
+            return txtURL
+        }
+    }
+
+    private static func renderReport(
+        cfg: DiagnosticsConfig,
+        allEvents: [DiagnosticsEvent],
+        audioRefs: [AudioSnapshotReference],
+        appVersion: String,
+        osVersion: String,
+        speechEngine: String,
+        llmPreset: String,
+        keyboardEvents: [DictationChannel.KeyboardDiagnosticEntry],
+        timeRange: DiagnosticsTimeRange,
+        snapshot: DiagnosticsConfigSnapshot?,
+        now: Date
+    ) -> String {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
+        let cutoff = timeRange.cutoffDate(from: now)
+        let filteredEvents: [DiagnosticsEvent]
+        let filteredKeyboardEvents: [DictationChannel.KeyboardDiagnosticEntry]
+        if let cutoff {
+            filteredEvents = allEvents.filter { $0.timestamp >= cutoff }
+            filteredKeyboardEvents = keyboardEvents.filter { $0.timestamp >= cutoff }
+        } else {
+            filteredEvents = allEvents
+            filteredKeyboardEvents = keyboardEvents
+        }
+
+        let rangeLine: String
+        if let cutoff {
+            rangeLine = "Time Range: \(timeRange.rawValue) (since \(iso.string(from: cutoff)))"
+        } else {
+            rangeLine = "Time Range: \(timeRange.rawValue)"
+        }
+
         var lines: [String] = [
             "Voxt iOS Diagnostics Report",
+            "Generated: \(iso.string(from: now))",
             "App: \(appVersion)",
             "OS: \(osVersion)",
             "Speech: \(speechEngine) | LLM: \(llmPreset)",
+            rangeLine,
             "Privacy: text=\(cfg.includeTextContent ? "on" : "redacted") prompts=\(cfg.includePrompts ? "on" : "redacted") audio=\(cfg.includeAudioDiagnostics ? "on" : "off")",
-            "Events (\(snapshot.count)):",
         ]
-        for event in snapshot {
+
+        if let rawSnapshot = snapshot {
+            let safe = rawSnapshot.sanitized(includePrompts: cfg.includePrompts)
+            lines.append("")
+            lines.append("--- Configuration Snapshot ---")
+            lines.append("speech: engine=\(safe.speechEngine) preset=\(safe.speechPreset) model=\(safe.speechModel.isEmpty ? "(default)" : safe.speechModel) endpoint=\(safe.speechEndpoint.isEmpty ? "(default)" : safe.speechEndpoint)")
+            lines.append("llm: preset=\(safe.llmPreset) model=\(safe.llmModel.isEmpty ? "(default)" : safe.llmModel) baseURL=\(safe.llmBaseURL.isEmpty ? "(default)" : safe.llmBaseURL)")
+            let otherLangs = safe.otherLanguages.isEmpty ? "(none)" : safe.otherLanguages.joined(separator: ",")
+            lines.append("languages: main=\(safe.mainLanguage.isEmpty ? "(auto)" : safe.mainLanguage) other=\(otherLangs)")
+            lines.append("transcribe: cleanup=\(safe.transcribeCleanup) structure=\(safe.transcribeStructure)")
+            lines.append("translate: cleanup=\(safe.translateCleanup) target=\(safe.translateTargetLanguage)")
+            lines.append("dictionary: terms=\(safe.dictionaryTermCount)")
+            lines.append("developer: liveStreaming=\(safe.liveStreamingEnabled) speculativeHeadStart=\(safe.speculativeHeadStartEnabled) predictedOutputs=\(safe.predictedOutputsEnabled) experimentalInKeyboardMic=\(safe.experimentalInKeyboardMic)")
+
+            if cfg.includePrompts {
+                lines.append("")
+                lines.append("--- Active Prompts ---")
+                lines.append("transcribeSystemPrompt: \(safe.transcribeSystemPrompt.flatMap { $0.isEmpty ? nil : $0 } ?? "(default)")")
+                lines.append("translateSystemPrompt: \(safe.translateSystemPrompt.flatMap { $0.isEmpty ? nil : $0 } ?? "(default)")")
+                lines.append("customTranscribeRules: \(safe.customTranscribeRules.flatMap { $0.isEmpty ? nil : $0 } ?? "(none)")")
+                lines.append("customTranslateRules: \(safe.customTranslateRules.flatMap { $0.isEmpty ? nil : $0 } ?? "(none)")")
+            }
+        }
+
+        if cfg.includeAudioDiagnostics && !audioRefs.isEmpty {
+            lines.append("")
+            lines.append("--- Audio References ---")
+            for ref in audioRefs {
+                lines.append("- \(ref.archivePath) (bytes=\(ref.byteCount), captured=\(iso.string(from: ref.capturedAt)))")
+            }
+        }
+
+        lines.append("")
+        lines.append("Events (\(filteredEvents.count)):")
+        for event in filteredEvents {
             var line = "[\(iso.string(from: event.timestamp))] [\(event.category.rawValue)] \(event.name)"
             if let ms = event.durationMs {
                 line += " (\(ms)ms)"
@@ -311,7 +722,43 @@ public final class DiagnosticsLog: @unchecked Sendable {
             }
             lines.append(line)
         }
+
+        if !filteredKeyboardEvents.isEmpty {
+            lines.append("")
+            lines.append("--- Keyboard Extension Diagnostics (\(filteredKeyboardEvents.count)) ---")
+            for entry in filteredKeyboardEvents {
+                let ts = iso.string(from: entry.timestamp)
+                lines.append(entry.detail.isEmpty ? "[\(ts)] \(entry.event)" : "[\(ts)] \(entry.event) | \(entry.detail)")
+            }
+        }
+
         return lines.joined(separator: "\n")
+    }
+
+    private static func filenameTimestamp(from date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter.string(from: date)
+    }
+
+    static func sanitizeURLForDiagnostics(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var components = URLComponents(string: trimmed) else {
+            return trimmed
+        }
+        components.user = nil
+        components.password = nil
+        if let items = components.queryItems {
+            components.queryItems = items.map { item in
+                if isSecretField(key: item.name.lowercased(), value: item.value ?? "") {
+                    return URLQueryItem(name: item.name, value: "[REDACTED]")
+                }
+                return item
+            }
+        }
+        return components.string ?? trimmed
     }
 
     private static func isSecretField(key: String, value: String) -> Bool {

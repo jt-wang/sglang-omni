@@ -24,6 +24,11 @@ final class WebKitAudioCapture: NSObject {
         }
     }
 
+    struct CapturedAudio {
+        let fullPCM: Data
+        let trailingPCM: Data
+    }
+
     private weak var hostView: UIView?
     private var webView: WKWebView?
     private var pageLoaded = false
@@ -32,8 +37,9 @@ final class WebKitAudioCapture: NSObject {
     private var startupWatchdog: Task<Void, Never>?
     private var stopWatchdog: Task<Void, Never>?
     private var onLevel: (@MainActor (Float) -> Void)?
+    private var onChunk: (@MainActor (Data) -> Void)?
     private var onFailure: (@MainActor (String) -> Void)?
-    private var onAudio: (@MainActor (Result<Data, Error>) -> Void)?
+    private var onAudio: (@MainActor (Result<CapturedAudio, Error>) -> Void)?
 
     private static let handlerName = "voxtAudio"
 
@@ -44,10 +50,12 @@ final class WebKitAudioCapture: NSObject {
 
     func start(
         onLevel: @escaping @MainActor (Float) -> Void,
+        onChunk: (@MainActor (Data) -> Void)? = nil,
         onFailure: @escaping @MainActor (String) -> Void
     ) -> Bool {
         guard let hostView else { return false }
         self.onLevel = onLevel
+        self.onChunk = onChunk
         self.onFailure = onFailure
         self.onAudio = nil
         capturing = false
@@ -63,7 +71,7 @@ final class WebKitAudioCapture: NSObject {
         return true
     }
 
-    func stop(onAudio: @escaping @MainActor (Result<Data, Error>) -> Void) {
+    func stop(onAudio: @escaping @MainActor (Result<CapturedAudio, Error>) -> Void) {
         startupWatchdog?.cancel()
         startupWatchdog = nil
         pendingStart = false
@@ -89,6 +97,7 @@ final class WebKitAudioCapture: NSObject {
         pendingStart = false
         capturing = false
         onLevel = nil
+        onChunk = nil
         onFailure = nil
         onAudio = nil
         webView?.evaluateJavaScript("if (window.__voxtCancel) { window.__voxtCancel(); } 0;", completionHandler: nil)
@@ -170,6 +179,7 @@ final class WebKitAudioCapture: NSObject {
         let failure = onFailure
         let audioCB = onAudio
         onLevel = nil
+        onChunk = nil
         onFailure = nil
         onAudio = nil
         webView?.evaluateJavaScript("if (window.__voxtCancel) { window.__voxtCancel(); } 0;", completionHandler: nil)
@@ -180,13 +190,14 @@ final class WebKitAudioCapture: NSObject {
         }
     }
 
-    private func finishAudio(_ result: Result<Data, Error>) {
+    private func finishAudio(_ result: Result<CapturedAudio, Error>) {
         stopWatchdog?.cancel()
         stopWatchdog = nil
         capturing = false
         let cb = onAudio
         onAudio = nil
         onLevel = nil
+        onChunk = nil
         onFailure = nil
         cb?(result)
     }
@@ -203,14 +214,24 @@ final class WebKitAudioCapture: NSObject {
             if let raw = dict["value"] as? Double {
                 onLevel?(Float(max(0, min(1, raw))))
             }
+        case "chunk":
+            if capturing,
+               let b64 = dict["pcmBase64"] as? String,
+               !b64.isEmpty,
+               let pcm = Data(base64Encoded: b64),
+               !pcm.isEmpty {
+                onChunk?(pcm)
+            }
         case "audio":
             let b64 = (dict["pcmBase64"] as? String) ?? ""
+            let trailingB64 = (dict["trailingPcmBase64"] as? String) ?? ""
             let duration = (dict["duration"] as? Double) ?? 0
             guard duration >= 0.3, let pcm = Data(base64Encoded: b64), pcm.count >= 9600 else {
                 finishAudio(.failure(CaptureError.emptyAudio))
                 return
             }
-            finishAudio(.success(pcm))
+            let trailing = trailingB64.isEmpty ? Data() : (Data(base64Encoded: trailingB64) ?? Data())
+            finishAudio(.success(CapturedAudio(fullPCM: pcm, trailingPCM: trailing)))
         case "error":
             let reason = (dict["message"] as? String) ?? "WebKit capture failed"
             failCapture(reason)
@@ -227,12 +248,15 @@ final class WebKitAudioCapture: NSObject {
     <script>
     (function() {
       const TARGET_RATE = 16000;
+      const CHUNK_SAMPLES = 4000; // 250 ms @ 16 kHz for live streaming
       let stream = null;
       let ctx = null;
       let source = null;
       let processor = null;
       let chunks = [];
       let totalSamples = 0;
+      let pendingStream = [];
+      let pendingSamples = 0;
       let lastLevelAt = 0;
 
       function post(msg) {
@@ -291,6 +315,8 @@ final class WebKitAudioCapture: NSObject {
         cleanup();
         chunks = [];
         totalSamples = 0;
+        pendingStream = [];
+        pendingSamples = 0;
         lastLevelAt = 0;
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           post({ type: 'error', message: 'getUserMedia unavailable in this WebKit context' });
@@ -318,6 +344,14 @@ final class WebKitAudioCapture: NSObject {
             if (pcm.length > 0) {
               chunks.push(pcm);
               totalSamples += pcm.length;
+              pendingStream.push(pcm);
+              pendingSamples += pcm.length;
+              if (pendingSamples >= CHUNK_SAMPLES) {
+                const chunkB64 = int16ToBase64(pendingStream, pendingSamples);
+                pendingStream = [];
+                pendingSamples = 0;
+                post({ type: 'chunk', pcmBase64: chunkB64 });
+              }
             }
             const now = performance.now();
             if (now - lastLevelAt >= 65) {
@@ -342,16 +376,23 @@ final class WebKitAudioCapture: NSObject {
       window.__voxtStop = function() {
         const captured = chunks;
         const count = totalSamples;
+        const trailing = pendingStream;
+        const trailingCount = pendingSamples;
         chunks = [];
         totalSamples = 0;
+        pendingStream = [];
+        pendingSamples = 0;
         cleanup();
         const b64 = count > 0 ? int16ToBase64(captured, count) : '';
-        post({ type: 'audio', pcmBase64: b64, duration: count / TARGET_RATE });
+        const trailingB64 = trailingCount > 0 ? int16ToBase64(trailing, trailingCount) : '';
+        post({ type: 'audio', pcmBase64: b64, trailingPcmBase64: trailingB64, duration: count / TARGET_RATE });
       };
 
       window.__voxtCancel = function() {
         chunks = [];
         totalSamples = 0;
+        pendingStream = [];
+        pendingSamples = 0;
         cleanup();
       };
     })();

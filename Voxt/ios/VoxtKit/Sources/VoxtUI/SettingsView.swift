@@ -45,16 +45,19 @@ struct SettingsView: View {
     }
 
     private var showDeveloperSection: Bool {
-        model.settings.developer.enabled
-            && matches(L("Developer options"), "developer", "prompt", "streaming", "headstart")
+        matches(L("Developer options"), "developer", "prompt", "streaming", "headstart", "开发者", "提示词")
     }
 
     private var showDiagnosticsSection: Bool {
         matches(L("Debug diagnostics"), L("Diagnostics"), "debug", "log", "telemetry", "trace")
     }
 
+    private var showAboutSection: Bool {
+        matches(L("Open source licenses"), L("Version"), "license", "open source", "acknowledgements", "version", "开源", "协议", "致谢", "版本")
+    }
+
     private var hasAnyMatch: Bool {
-        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection || showDeveloperSection || showDiagnosticsSection
+        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection || showDeveloperSection || showDiagnosticsSection || showAboutSection
     }
 
     var body: some View {
@@ -273,22 +276,43 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 2)
                 }
+            }
 
+            if showAboutSection {
                 Section {
-                    Button {
-                        handleVersionTap()
-                    } label: {
-                        VoxtSettingRow(
-                            title: L("Version"),
-                            value: developerUnlockedNotice
-                                ? L("Developer options unlocked")
-                                : (copiedVersion ? L("Copied") : AppBuildInfo.currentDisplay)
-                        )
+                    if query.isEmpty || matches(L("Open source licenses"), "license", "open source", "acknowledgements", "开源", "协议", "致谢") {
+                        NavigationLink {
+                            OpenSourceLicensesView()
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Open source licenses")
+                            )
+                        }
+                        .accessibilityIdentifier("settings.openSourceLicenses")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("settings.version")
-                }
 
+                    if query.isEmpty || matches(L("Version"), "version", "版本") {
+                        Button {
+                            Clipboard.copy("Voxt \(AppBuildInfo.currentDisplay)")
+                            VoxtHaptics.lightImpact()
+                            copiedVersion = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copiedVersion = false
+                            }
+                        } label: {
+                            VoxtSettingRow(
+                                title: L("Version"),
+                                value: copiedVersion ? L("Copied") : AppBuildInfo.currentDisplay
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings.version")
+                    }
+                }
+            }
+
+            if query.isEmpty {
                 #if DEBUG
                 Section {
                     NavigationLink {
@@ -360,7 +384,6 @@ struct SettingsView: View {
 struct DeveloperSettings: View {
     @ObservedObject var model: AppModel
     @State private var resetDone = false
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
 
     var body: some View {
@@ -368,11 +391,12 @@ struct DeveloperSettings: View {
             Section {
                 Toggle(L("Live streaming recognition"), isOn: $model.settings.developer.liveStreamingEnabled)
                 Toggle(L("Speculative pre-cleanup"), isOn: $model.settings.developer.speculativeHeadStartEnabled)
+                Toggle(L("Predicted outputs (OpenAI)"), isOn: $model.settings.developer.predictedOutputsEnabled)
             } header: {
                 VoxtSectionHeader(L("Latency & pipeline"))
                     .textCase(nil)
             } footer: {
-                Text(L("Streams audio while you speak and pre-runs cleanup on pauses so results appear almost immediately after you stop."))
+                Text(L("Streams audio while you speak, pre-runs cleanup on pauses, and uses OpenAI Predicted Outputs on supported models to accelerate cleanup."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
@@ -385,6 +409,47 @@ struct DeveloperSettings: View {
                     .textCase(nil)
             } footer: {
                 Text(L("Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            Section {
+                NavigationLink {
+                    DeveloperPromptOverrideView(
+                        model: model,
+                        title: L("Transcribe system prompt"),
+                        isTranslate: false,
+                        overrideText: $model.settings.developer.transcribeSystemPromptOverride
+                    )
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Transcribe system prompt"),
+                        value: model.settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? L("Built-in")
+                            : L("Overridden")
+                    )
+                }
+
+                NavigationLink {
+                    DeveloperPromptOverrideView(
+                        model: model,
+                        title: L("Translate system prompt"),
+                        isTranslate: true,
+                        overrideText: $model.settings.developer.translateSystemPromptOverride
+                    )
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Translate system prompt"),
+                        value: model.settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? L("Built-in")
+                            : L("Overridden")
+                    )
+                }
+            } header: {
+                VoxtSectionHeader(L("Built-in system prompts"))
+                    .textCase(nil)
+            } footer: {
+                Text(L("Inspect the exact shared system prompts built into Voxt or override them completely. Leave empty to use the built-in template."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
@@ -436,18 +501,106 @@ struct DeveloperSettings: View {
                     )
                 }
                 .accessibilityIdentifier("developer.reset")
-
-                Button(role: .destructive) {
-                    model.settings.developer.enabled = false
-                    dismiss()
-                } label: {
-                    Text(L("Hide developer options"))
-                }
-                .accessibilityIdentifier("developer.hide")
             }
         }
         .voxtGroupedSurface()
         .navigationTitle(L("Developer options"))
+    }
+}
+
+private struct DeveloperPromptOverrideView: View {
+    @ObservedObject var model: AppModel
+    let title: String
+    let isTranslate: Bool
+    @Binding var overrideText: String
+
+    @State private var builtIn = ComposePromptsResult()
+    @State private var previewChinese = true
+    @State private var copiedBuiltIn = false
+    @Environment(\.voxtTheme) private var theme
+
+    private var activeBuiltInPrompt: String {
+        if isTranslate {
+            return previewChinese ? builtIn.translateZH : builtIn.translateEN
+        }
+        return previewChinese ? builtIn.transcribeZH : builtIn.transcribeEN
+    }
+
+    private var hasOverride: Bool {
+        !overrideText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextEditor(text: $overrideText)
+                    .font(.system(size: 13, design: .monospaced))
+                    .frame(minHeight: 170)
+
+                if !hasOverride {
+                    Button {
+                        overrideText = activeBuiltInPrompt
+                        VoxtHaptics.lightImpact()
+                    } label: {
+                        VoxtSettingRow(title: L("Copy built-in template into editor"))
+                    }
+                    .disabled(activeBuiltInPrompt.isEmpty)
+                } else {
+                    Button(role: .destructive) {
+                        overrideText = ""
+                        VoxtHaptics.lightImpact()
+                    } label: {
+                        Text(L("Restore built-in template"))
+                    }
+                }
+            } header: {
+                VoxtSectionHeader(L("Custom system prompt override"))
+                    .textCase(nil)
+            } footer: {
+                Text(L("When non-empty, this replaces the entire built-in system prompt for both the app and keyboard."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            Section {
+                Picker(L("Template language"), selection: $previewChinese) {
+                    Text(L("Simplified Chinese")).tag(true)
+                    Text(L("English")).tag(false)
+                }
+                .pickerStyle(.segmented)
+
+                if activeBuiltInPrompt.isEmpty {
+                    ProgressView()
+                } else {
+                    Text(activeBuiltInPrompt)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .textSelection(.enabled)
+                        .padding(.vertical, 4)
+
+                    Button {
+                        Clipboard.copy(activeBuiltInPrompt)
+                        VoxtHaptics.lightImpact()
+                        copiedBuiltIn = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedBuiltIn = false
+                        }
+                    } label: {
+                        VoxtSettingRow(title: copiedBuiltIn ? L("Copied") : L("Copy built-in template"))
+                    }
+                }
+            } header: {
+                VoxtSectionHeader(L("Active built-in template"))
+                    .textCase(nil)
+            }
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(title)
+        .task {
+            previewChinese = AppLocalization.isChinese(model.settings.general.language) || model.settings.mainLanguage().hasPrefix("zh")
+            builtIn = await model.loadDefaultComposePrompts()
+        }
     }
 }
 
@@ -456,6 +609,8 @@ struct DiagnosticsSettings: View {
     @State private var copied = false
     @State private var pendingOptIn: OptInKind?
     @State private var eventCount = DiagnosticsLog.shared.count
+    @State private var timeRange: DiagnosticsTimeRange = .last30Minutes
+    @State private var bundleURL: URL?
     @Environment(\.voxtTheme) private var theme
 
     private enum OptInKind: Identifiable {
@@ -518,11 +673,20 @@ struct DiagnosticsSettings: View {
                 Section {
                     VoxtSettingRow(title: L("Recorded events"), value: "\(eventCount)")
 
+                    Picker(L("Time range"), selection: $timeRange) {
+                        Text(L("Last 5 min")).tag(DiagnosticsTimeRange.last5Minutes)
+                        Text(L("Last 30 min")).tag(DiagnosticsTimeRange.last30Minutes)
+                        Text(L("Last 2 hours")).tag(DiagnosticsTimeRange.last2Hours)
+                        Text(L("Today")).tag(DiagnosticsTimeRange.today)
+                        Text(L("All")).tag(DiagnosticsTimeRange.all)
+                    }
+
                     Button {
-                        Clipboard.copy(model.diagnosticReport())
-                        VoxtHaptics.success()
-                        copied = true
                         Task {
+                            let prompts = model.settings.diagnostics.includePrompts ? await model.loadDefaultComposePrompts() : nil
+                            Clipboard.copy(model.diagnosticReport(timeRange: timeRange, prompts: prompts))
+                            VoxtHaptics.success()
+                            copied = true
                             try? await Task.sleep(for: .seconds(1.5))
                             copied = false
                         }
@@ -531,13 +695,25 @@ struct DiagnosticsSettings: View {
                     }
                     .accessibilityIdentifier("diagnostics.copy")
 
+                    if let bundleURL {
+                        ShareLink(item: bundleURL) {
+                            VoxtSettingRow(title: L("Export diagnostic bundle"), value: ".zip")
+                        }
+                        .accessibilityIdentifier("diagnostics.exportBundle")
+                    }
+
                     Button(role: .destructive) {
                         model.clearDiagnostics()
                         eventCount = 0
+                        bundleURL = nil
                     } label: {
                         Text(L("Clear logs"))
                     }
                     .accessibilityIdentifier("diagnostics.clear")
+                } footer: {
+                    Text(L("Includes filtered logs, non-secret settings, active prompts (if opted in), and referenced audio snapshots in one file."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
 
                 if model.settings.diagnostics.includeAudioDiagnostics,
@@ -566,9 +742,20 @@ struct DiagnosticsSettings: View {
         .navigationTitle(L("Debug diagnostics"))
         .onAppear {
             eventCount = model.totalDiagnosticEventCount
+            Task { bundleURL = await model.exportDiagnosticBundle(timeRange: timeRange) }
         }
         .onChange(of: model.settings.diagnostics.enabled) { _, _ in
             eventCount = model.totalDiagnosticEventCount
+            Task { bundleURL = await model.exportDiagnosticBundle(timeRange: timeRange) }
+        }
+        .onChange(of: timeRange) { _, newRange in
+            Task { bundleURL = await model.exportDiagnosticBundle(timeRange: newRange) }
+        }
+        .onChange(of: model.settings.diagnostics.includePrompts) { _, _ in
+            Task { bundleURL = await model.exportDiagnosticBundle(timeRange: timeRange) }
+        }
+        .onChange(of: model.settings.diagnostics.includeAudioDiagnostics) { _, _ in
+            Task { bundleURL = await model.exportDiagnosticBundle(timeRange: timeRange) }
         }
         .alert(item: $pendingOptIn) { kind in
             Alert(

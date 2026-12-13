@@ -208,4 +208,51 @@ struct InKeyboardFallbackTests {
         try ch.setDiagnosticsEnabled(false)
         #expect(ch.keyboardDiagnostics().isEmpty)
     }
+
+    @Test func keyboardDismissDuringProcessingResumesAndDeliversOnReopen() {
+        let ch = DictationChannel(directory: scratchDirectory(), name: "test.ikb.resume.\(UUID().uuidString)")
+        let docID = UUID()
+        let input = FakeInput()
+        input.id = docID
+        let b = FakeInKeyboardBackend()
+        b.isAvailable = true
+        let m = KeyboardModel(channel: ch, input: input, openApp: { _ in }, inKeyboardBackend: b)
+        m.appear()
+        m.press()
+        m.release() // listening
+        m.release() // finish -> processing
+        #expect(m.status == .processing(translating: false))
+
+        // Dismissing keyboard while processing must NOT cancel in-flight ASR/LLM.
+        m.disappear()
+        #expect(b.cancelCount == 0)
+
+        // Reopening while still processing resumes the processing indicator.
+        m.appear()
+        #expect(m.status == .processing(translating: false))
+
+        // Dismiss again, complete while away, then reopen on same field -> auto-inserts!
+        m.disappear()
+        b.completeHandler?(.success("Recovered after dismiss."))
+        #expect(input.typed.isEmpty)
+        m.appear()
+        #expect(input.typed == ["Recovered after dismiss."])
+    }
+
+    @Test func inKeyboardFailureRemainsVisibleAcrossRefreshPolls() {
+        let ch = DictationChannel(directory: scratchDirectory(), name: "test.ikb.stickyerr.\(UUID().uuidString)")
+        let b = FakeInKeyboardBackend()
+        b.isAvailable = true
+        let m = KeyboardModel(channel: ch, input: FakeInput(), openApp: { _ in }, inKeyboardBackend: b)
+        m.appear()
+        m.press()
+        m.release()
+        m.release()
+        b.completeHandler?(.failure(NSError(domain: "test", code: -1005, userInfo: [NSLocalizedDescriptionKey: "Network lost"])))
+        #expect(m.status == .failed("Network lost"))
+
+        // Subsequent 1s refresh polls must NOT erase the failure message back to .ready.
+        m.refresh()
+        #expect(m.status == .failed("Network lost"))
+    }
 }

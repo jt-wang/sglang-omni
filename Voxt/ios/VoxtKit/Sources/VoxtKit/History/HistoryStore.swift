@@ -17,9 +17,14 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     public var seconds: Double
     /// Saved raw audio ID in `TakeStore`, allowing playback and re-transcription with another model.
     public var audioID: UUID?
+    /// Measured 10th-percentile ambient noise floor in dBFS (real acoustic telemetry).
+    public var noiseFloorDB: Double?
+    /// Measured 90th-percentile speech level in dBFS (real acoustic telemetry).
+    public var speechLevelDB: Double?
 
     public init(id: UUID = UUID(), date: Date = Date(), feature: Feature, speech: String, source: String = "",
-                result: String, title: String = "", warning: String = "", seconds: Double = 0, audioID: UUID? = nil) {
+                result: String, title: String = "", warning: String = "", seconds: Double = 0, audioID: UUID? = nil,
+                noiseFloorDB: Double? = nil, speechLevelDB: Double? = nil) {
         self.id = id
         self.date = date
         self.feature = feature
@@ -30,6 +35,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         self.warning = warning
         self.seconds = seconds
         self.audioID = audioID
+        self.noiseFloorDB = noiseFloorDB
+        self.speechLevelDB = speechLevelDB
     }
 
     public init(from decoder: Decoder) throws {
@@ -44,6 +51,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         warning = try values.decode(String.self, forKey: .warning)
         seconds = try values.decode(Double.self, forKey: .seconds)
         audioID = try values.decodeIfPresent(UUID.self, forKey: .audioID)
+        noiseFloorDB = try values.decodeIfPresent(Double.self, forKey: .noiseFloorDB)
+        speechLevelDB = try values.decodeIfPresent(Double.self, forKey: .speechLevelDB)
     }
 }
 
