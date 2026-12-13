@@ -6,18 +6,21 @@ import VoxtKeyboard
 
 /// Isolated experimental in-keyboard voice backend combining `WebKitAudioCapture`
 /// with a lightweight pure-Swift `URLSession` client for OpenAI-compatible remote
-/// ASR and optional LLM cleanup/translation.
+/// ASR and macOS-parity LLM cleanup/translation.
 ///
-/// Zero Go runtime in the keyboard extension (< 3 MB RAM overhead).
-/// Automatically reports `isAvailable == false` whenever the developer toggle is OFF
-/// or the active speech engine is unsupported (e.g. Apple On-Device Speech, Doubao,
-/// Aliyun, or missing API key), causing `KeyboardModel` to fall back seamlessly
-/// to Route A (the container app).
+/// Key optimizations:
+/// - Pre-warms TLS/HTTP2 connections to ASR + LLM hosts while speaking.
+/// - Trims leading/trailing silence (with 120 ms safety pad) before WAV upload.
+/// - Shares the exact macOS Go `compose` cleanup/structure rules (zh-Hans & en),
+///   dictionary terms, and `gpt-5*`/`o*` reasoning-effort handling.
+/// - Emits per-stage millisecond telemetry (`stopToAudioMs`, `asrMs`, `llmMs`,
+///   `llmStatus`, `totalStopMs`) to cross-process Debug Diagnostics.
 @MainActor
 final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     private let channel: DictationChannel?
     private let capture: WebKitAudioCapture
     private var inFlight: Task<Void, Never>?
+    private var warmupTask: Task<Void, Never>?
 
     init(channel: DictationChannel?, hostView: UIView?) {
         self.channel = channel
@@ -42,6 +45,9 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         guard isAvailable else { return false }
         inFlight?.cancel()
         inFlight = nil
+        if let config = channel?.experimentalMicConfig() {
+            prewarmConnections(config: config)
+        }
         return capture.start(onLevel: onLevel, onFailure: onFailure)
     }
 
@@ -56,29 +62,56 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         }
         let speechKey = Self.readKeychainKey(account: config.speechKeyAccount) ?? ""
         let llmKey = Self.readKeychainKey(account: config.llmKeyAccount) ?? ""
+        let stopAt = ContinuousClock.now
+        let channelRef = channel
+
         capture.stop { [weak self] audioResult in
             guard let self else { return }
+            let stopToAudioMs = Self.elapsedMs(since: stopAt)
             switch audioResult {
             case .failure(let error):
+                channelRef?.appendKeyboardDiagnostic(
+                    event: "kb.webkit.audio_error",
+                    detail: "stopToAudioMs=\(stopToAudioMs) err=\(error.localizedDescription)"
+                )
                 onComplete(.failure(error))
             case .success(let pcm16):
                 self.inFlight?.cancel()
                 self.inFlight = Task {
                     do {
-                        let wav = Self.wrapWAV(pcm16: pcm16, sampleRate: 16_000)
+                        let trimmedPCM = Self.trimSilencePCM16(pcm16, sampleRate: 16_000)
+                        let wav = Self.wrapWAV(pcm16: trimmedPCM, sampleRate: 16_000)
+                        let wavKB = max(1, wav.count / 1024)
+
+                        let asrStart = ContinuousClock.now
                         let transcript = try await Self.transcribe(wav: wav, config: config, apiKey: speechKey)
+                        let asrMs = Self.elapsedMs(since: asrStart)
                         try Task.checkCancellation()
-                        let cleaned = await Self.maybeProcessLLM(
+
+                        let llmStart = ContinuousClock.now
+                        let (cleaned, llmStatus, resolvedModel) = await Self.maybeProcessLLM(
                             speech: transcript,
                             feature: feature,
                             config: config,
                             apiKey: llmKey
                         )
+                        let llmMs = Self.elapsedMs(since: llmStart)
+                        let totalStopMs = Self.elapsedMs(since: stopAt)
                         try Task.checkCancellation()
+
+                        channelRef?.appendKeyboardDiagnostic(
+                            event: "kb.webkit.timing",
+                            detail: "stopToAudioMs=\(stopToAudioMs) wavKB=\(wavKB) asrMs=\(asrMs) llmMs=\(llmMs) llmStatus=\(llmStatus) llmModel=\(resolvedModel) totalStopMs=\(totalStopMs)"
+                        )
                         await MainActor.run { onComplete(.success(cleaned)) }
                     } catch is CancellationError {
                         return
                     } catch {
+                        let totalStopMs = Self.elapsedMs(since: stopAt)
+                        channelRef?.appendKeyboardDiagnostic(
+                            event: "kb.webkit.pipeline_error",
+                            detail: "totalStopMs=\(totalStopMs) err=\(error.localizedDescription)"
+                        )
                         await MainActor.run { onComplete(.failure(error)) }
                     }
                 }
@@ -89,16 +122,52 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     func cancel() {
         inFlight?.cancel()
         inFlight = nil
+        warmupTask?.cancel()
+        warmupTask = nil
         capture.cancel()
     }
 
     func teardown() {
-        inFlight?.cancel()
-        inFlight = nil
+        cancel()
         capture.teardown()
     }
 
-    // MARK: - Lightweight Shared Keychain Reader (zero VoxtKit dependency)
+    // MARK: - TLS / HTTP2 Pre-Warming During Speech
+
+    private func prewarmConnections(config: ExperimentalKeyboardMicConfig) {
+        warmupTask?.cancel()
+        var urls: [URL] = []
+        if let u = URL(string: config.speechEndpoint), let origin = Self.originURL(from: u) {
+            urls.append(origin)
+        }
+        if let u = URL(string: config.llmBaseURL), let origin = Self.originURL(from: u), !urls.contains(origin) {
+            urls.append(origin)
+        }
+        guard !urls.isEmpty else { return }
+        warmupTask = Task.detached(priority: .utility) {
+            for url in urls {
+                var req = URLRequest(url: url, timeoutInterval: 4)
+                req.httpMethod = "HEAD"
+                _ = try? await URLSession.shared.data(for: req)
+            }
+        }
+    }
+
+    private static func originURL(from url: URL) -> URL? {
+        var comps = URLComponents()
+        comps.scheme = url.scheme
+        comps.host = url.host
+        comps.port = url.port
+        comps.path = "/"
+        return comps.url
+    }
+
+    private static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
+        let d = start.duration(to: ContinuousClock.now)
+        return Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
+    }
+
+    // MARK: - Shared Keychain Reader
 
     private static func readKeychainKey(account: String) -> String? {
         let query: [String: Any] = [
@@ -116,22 +185,43 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return String(data: data, encoding: .utf8)
     }
 
-    // MARK: - Lightweight WAV + OpenAI-Compatible ASR / LLM Client
+    // MARK: - Silence Trimming & WAV Encoding
 
-    private enum PipelineError: LocalizedError {
-        case unavailable
-        case badEndpoint
-        case httpStatus(Int, String)
-        case emptyTranscript
+    /// Trims leading/trailing dead silence (< -46 dBFS) while preserving a 120 ms
+    /// safety pad on both ends so whispered word starts and trailing consonants are never clipped.
+    private static func trimSilencePCM16(_ pcm16: Data, sampleRate: Int) -> Data {
+        let totalSamples = pcm16.count / 2
+        let frameSamples = sampleRate / 50 // 20 ms
+        let padSamples = (sampleRate * 120) / 1000 // 120 ms
+        guard totalSamples > frameSamples * 12 else { return pcm16 }
 
-        var errorDescription: String? {
-            switch self {
-            case .unavailable: return "In-keyboard capture is not configured."
-            case .badEndpoint: return "Invalid speech service endpoint."
-            case .httpStatus(let code, let detail): return "Speech service error (\(code)): \(detail)"
-            case .emptyTranscript: return "No speech was heard."
+        let threshold: Float = 0.005 // ~ -46 dBFS
+        var firstActive = -1
+        var lastActive = -1
+
+        pcm16.withUnsafeBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            var offset = 0
+            while offset + frameSamples <= totalSamples {
+                var sumSq: Float = 0
+                for i in offset..<(offset + frameSamples) {
+                    let s = Float(Int16(littleEndian: samples[i])) / 32768.0
+                    sumSq += s * s
+                }
+                let rms = sqrt(sumSq / Float(frameSamples))
+                if rms >= threshold {
+                    if firstActive < 0 { firstActive = offset }
+                    lastActive = offset + frameSamples
+                }
+                offset += frameSamples
             }
         }
+        guard firstActive >= 0, lastActive > firstActive else { return pcm16 }
+        let start = max(0, firstActive - padSamples)
+        let end = min(totalSamples, lastActive + padSamples)
+        // Never shrink below 0.35s.
+        guard (end - start) >= (sampleRate * 350) / 1000 else { return pcm16 }
+        return pcm16.subdata(in: (start * 2)..<(end * 2))
     }
 
     private static func wrapWAV(pcm16: Data, sampleRate: UInt32) -> Data {
@@ -156,6 +246,24 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return out
     }
 
+    // MARK: - OpenAI-Compatible ASR & macOS-Parity LLM Cleanup
+
+    private enum PipelineError: LocalizedError {
+        case unavailable
+        case badEndpoint
+        case httpStatus(Int, String)
+        case emptyTranscript
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: return "In-keyboard capture is not configured."
+            case .badEndpoint: return "Invalid speech service endpoint."
+            case .httpStatus(let code, let detail): return "Speech service error (\(code)): \(detail)"
+            case .emptyTranscript: return "No speech was heard."
+            }
+        }
+    }
+
     private static func transcribe(wav: Data, config: ExperimentalKeyboardMicConfig, apiKey: String) async throws -> String {
         guard let url = URL(string: config.speechEndpoint) else { throw PipelineError.badEndpoint }
         let boundary = "VoxtBoundary-\(UUID().uuidString)"
@@ -165,11 +273,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             body.append(contentsOf: "Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8)
             body.append(contentsOf: "\(value)\r\n".utf8)
         }
-        let model = config.speechModel.isEmpty ? "whisper-1" : config.speechModel
+        let model = config.speechModel.isEmpty ? "gpt-4o-mini-transcribe" : config.speechModel
         addField("model", model)
         addField("response_format", "json")
         if let lang = config.speechLanguage, !lang.isEmpty {
-            addField("language", lang)
+            let iso = lang.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? lang
+            if iso.count == 2 {
+                addField("language", iso.lowercased())
+            }
+        }
+        if !config.dictionaryTerms.isEmpty {
+            let prompt = config.dictionaryTerms.joined(separator: ", ").prefix(600)
+            addField("prompt", String(prompt))
         }
         body.append(contentsOf: "--\(boundary)\r\n".utf8)
         body.append(contentsOf: "Content-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\n".utf8)
@@ -203,54 +318,168 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         feature: DictationFeature,
         config: ExperimentalKeyboardMicConfig,
         apiKey: String
-    ) async -> String {
+    ) async -> (text: String, status: String, model: String) {
         let shouldRun = (feature == .translate) || config.transcribeCleanup
-        guard shouldRun else { return speech }
-        guard config.llmKeyOptional || !apiKey.isEmpty else { return speech }
+        guard shouldRun else { return (speech, "cleanup_off", "none") }
+        guard config.llmKeyOptional || !apiKey.isEmpty else { return (speech, "no_key", "none") }
         let base = config.llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = config.llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty, !model.isEmpty else { return speech }
+        let rawModel = config.llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = rawModel.isEmpty && config.llmPreset == "openai" ? "gpt-4.1-mini" : rawModel
+        guard !base.isEmpty, !model.isEmpty else { return (speech, "no_config", model) }
 
-        let systemPrompt = buildSystemPrompt(feature: feature, config: config)
+        let systemPrompt = buildMacOSParityPrompt(speech: speech, feature: feature, config: config)
+        let userContent = "<input>\n\(speech)\n</input>"
         do {
+            let raw: String
             if config.llmPreset.lowercased() == "anthropic" || base.lowercased().contains("anthropic.com") {
-                return try await callAnthropic(baseURL: base, model: model, apiKey: apiKey, system: systemPrompt, user: speech)
+                raw = try await callAnthropic(baseURL: base, model: model, apiKey: apiKey, system: systemPrompt, user: userContent)
+            } else {
+                raw = try await callOpenAICompatible(baseURL: base, model: model, apiKey: apiKey, system: systemPrompt, user: userContent)
             }
-            return try await callOpenAICompatible(baseURL: base, model: model, apiKey: apiKey, system: systemPrompt, user: speech)
+            let extracted = extractOutputTag(raw)
+            guard !extracted.isEmpty else { return (speech, "empty_output", model) }
+            return (extracted, "ok", model)
         } catch {
-            // Never lose dictated speech if the optional cleanup step fails.
-            return speech
+            return (speech, "err:\(error.localizedDescription.prefix(60))", model)
         }
     }
 
-    private static func buildSystemPrompt(feature: DictationFeature, config: ExperimentalKeyboardMicConfig) -> String {
+    /// Mirrors Voxt macOS `internal/compose/templates/{zh-Hans,en}` cleanup & structure rules
+    /// so WebKit direct mode fixes homophones, recognition errors, fillers, self-corrections,
+    /// CJK-Latin spacing, numbers, and natural paragraphing identically to desktop/Route A.
+    private static func buildMacOSParityPrompt(
+        speech: String,
+        feature: DictationFeature,
+        config: ExperimentalKeyboardMicConfig
+    ) -> String {
+        let isChinese = containsCJK(speech) || config.mainLanguage.lowercased().hasPrefix("zh")
+
+        var sections: [String] = []
         if feature == .translate {
             if !config.translatePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return config.translatePrompt
+                sections.append(config.translatePrompt)
+            } else {
+                sections.append(
+                    """
+                    You are a voice dictation cleaner and translator. Clean up the spoken dictation first (remove fillers, repetitions, self-corrections, fix clear recognition errors), then translate naturally into \(config.translateTargetLanguage).
+                    Output ONLY the final translated text between <output> and </output> with nothing outside those tags.
+                    """
+                )
             }
-            return "Translate the user's dictated speech naturally into \(config.translateTargetLanguage). Output only the translated text with clean punctuation."
+        } else {
+            if isChinese {
+                sections.append(
+                    """
+                    你是语音输入应用的听写整理器。用户说了一段话，语音识别把听到的内容记了下来，你输出的文字会插入到用户正在输入的位置。
+
+                    基础清理：
+                    - 保留说话者的原意和措辞：不翻译、不总结、不扩写、不解释，不改变文风。
+                    - 删除语气词、停顿和边想边说的话（“嗯、呃、啊、哎、诶、哦、那个、就是、就是说、然后、我想想、怎么说呢”）、说了一半又重来的词和结巴；这些词在句子里有实际意思时才保留。
+                    - 重复说的词或短语只保留一次。
+                    - 自我修正：说话者否定或改口时（“明天，不对，后天”），只保留最后确认的内容，连同改口词一起删掉。
+                    - 根据上下文修正明显的语音识别错误、同音错字、病句语序、标点、大小写和空格，中文和英文单词相连处加一个空格。
+                    - 数字一律用阿拉伯数字：数量、金额、日期、时间、百分比、单位和电话号码。
+                    - 人名、产品名、技术术语、命令、代码、文件路径、URL、邮箱和数字原样保留。
+                    - 用说话时的语言输出：说中文输出中文，说英文输出英文，中英混说保留混合；不要翻译。
+                    """
+                )
+                if config.transcribeStructure {
+                    sections.append(
+                        """
+                        结构整理：
+                        - 只有说话者明确列举步骤或并列的几项时，才整理成列表：有先后顺序用编号列表，没有顺序用“-”列表。
+                        - 内容较长时，在话题转换处自然分段；短句保持为一段，不强行拆行。
+                        - 不要添加标题、总结或没有说过的内容。
+                        """
+                    )
+                }
+                if !config.transcribePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    sections.append("用户自定义规则：\n\(config.transcribePrompt)")
+                }
+                sections.append("输出：最终文本放在 <output> 和 </output> 之间，标签之外不写任何内容。")
+            } else {
+                sections.append(
+                    """
+                    You clean up dictation for a voice input app. The user spoke, a speech recognizer wrote down what it heard, and your text is inserted where the user is typing.
+
+                    Basic cleanup:
+                    - Keep what the speaker meant, in their words: do not translate, summarize, expand, explain or change the style.
+                    - Remove fillers, hesitations and false starts ("um", "uh", "er", "you know", "I mean", "like"), keeping words only where they carry real meaning.
+                    - Collapse repeated words or phrases and resolve self-corrections (keep only the final intended version).
+                    - Fix clear speech recognition errors, homophones, grammar slips, punctuation, capitalization, and spacing (including a space between CJK and Latin text).
+                    - Write numbers in digits (counts, money, dates, times, percentages, units).
+                    - Keep names, product names, technical terms, commands, code, file paths, URLs, and emails exact.
+                    - Write in the language spoken; preserve code-switching as spoken.
+                    """
+                )
+                if config.transcribeStructure {
+                    sections.append(
+                        """
+                        Structure:
+                        - Only when the speaker clearly lists steps or items, format as a numbered or "-" list.
+                        - Break longer dictation into natural paragraphs where the topic shifts; keep short single thoughts as one paragraph.
+                        - Do not add headings, summaries, or anything not said.
+                        """
+                    )
+                }
+                if !config.transcribePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    sections.append("Custom rules:\n\(config.transcribePrompt)")
+                }
+                sections.append("Output: return ONLY the final text between <output> and </output>, with nothing outside those tags.")
+            }
         }
-        if !config.transcribePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return config.transcribePrompt
+
+        if !config.dictionaryTerms.isEmpty {
+            sections.append("Preferred terms & spellings:\n" + config.dictionaryTerms.joined(separator: ", "))
         }
-        if config.transcribeStructure {
-            return "Clean up the dictated speech by removing filler words, fixing punctuation, and organizing longer thoughts into natural paragraphs while preserving the speaker's exact tone and meaning. Keep short single thoughts as one paragraph. Output only the cleaned text."
+        if !config.dictionaryNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sections.append("User notes:\n" + config.dictionaryNotes)
         }
-        return "Clean up the dictated speech by removing filler words and fixing punctuation while preserving the speaker's exact tone and meaning. Output only the cleaned text."
+        return sections.joined(separator: "\n\n")
+    }
+
+    private static func containsCJK(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value)
+        }
+    }
+
+    private static func extractOutputTag(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let start = trimmed.range(of: "<output>"),
+           let end = trimmed.range(of: "</output>", range: start.upperBound..<trimmed.endIndex) {
+            return String(trimmed[start.upperBound..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+            .replacingOccurrences(of: "<output>", with: "")
+            .replacingOccurrences(of: "</output>", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isReasoningModel(_ model: String) -> Bool {
+        let m = model.lowercased()
+        return m.hasPrefix("gpt-5") || m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4")
     }
 
     private static func callOpenAICompatible(baseURL: String, model: String, apiKey: String, system: String, user: String) async throws -> String {
         let trimmed = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         let endpoint = trimmed.hasSuffix("/chat/completions") ? trimmed : "\(trimmed)/chat/completions"
         guard let url = URL(string: endpoint) else { throw PipelineError.badEndpoint }
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "model": model,
-            "temperature": 0.1,
             "messages": [
                 ["role": "system", "content": system],
                 ["role": "user", "content": user],
             ],
         ]
+        if isReasoningModel(model) {
+            // Reasoning models reject `temperature` and waste seconds on default thinking tokens.
+            payload["reasoning_effort"] = "minimal"
+            payload["max_completion_tokens"] = 1024
+        } else {
+            payload["temperature"] = 0.1
+            payload["max_tokens"] = 1024
+        }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -259,8 +488,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw PipelineError.unavailable
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let msg = String(data: data.prefix(120), encoding: .utf8) ?? ""
+            throw PipelineError.httpStatus(status, msg)
         }
         struct Reply: Decodable {
             struct Choice: Decodable {
@@ -270,8 +501,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             var choices: [Choice]?
         }
         let decoded = try JSONDecoder().decode(Reply.self, from: data)
-        let out = decoded.choices?.first?.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return out.isEmpty ? user : out
+        return decoded.choices?.first?.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     private static func callAnthropic(baseURL: String, model: String, apiKey: String, system: String, user: String) async throws -> String {
@@ -293,15 +523,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw PipelineError.unavailable
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let msg = String(data: data.prefix(120), encoding: .utf8) ?? ""
+            throw PipelineError.httpStatus(status, msg)
         }
         struct Reply: Decodable {
             struct Block: Decodable { var text: String? }
             var content: [Block]?
         }
         let decoded = try JSONDecoder().decode(Reply.self, from: data)
-        let out = decoded.content?.compactMap(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return out.isEmpty ? user : out
+        return decoded.content?.compactMap(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 }

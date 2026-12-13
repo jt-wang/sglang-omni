@@ -125,6 +125,8 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     public var translateTargetLanguage: String
     public var translatePrompt: String
     public var mainLanguage: String
+    public var dictionaryTerms: [String]
+    public var dictionaryNotes: String
 
     public init(
         enabled: Bool = false,
@@ -146,7 +148,9 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         translateCleanup: Bool = true,
         translateTargetLanguage: String = "en",
         translatePrompt: String = "",
-        mainLanguage: String = "en"
+        mainLanguage: String = "en",
+        dictionaryTerms: [String] = [],
+        dictionaryNotes: String = ""
     ) {
         self.enabled = enabled
         self.speechEngine = speechEngine
@@ -168,6 +172,8 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         self.translateTargetLanguage = translateTargetLanguage
         self.translatePrompt = translatePrompt
         self.mainLanguage = mainLanguage
+        self.dictionaryTerms = dictionaryTerms
+        self.dictionaryNotes = dictionaryNotes
     }
 
     /// True only when the toggle is ON and a remote HTTP OpenAI-compatible

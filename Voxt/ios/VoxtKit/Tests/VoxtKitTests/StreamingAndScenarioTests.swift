@@ -329,8 +329,12 @@ struct StreamingAndScenarioTests {
 
     @Test func realGoCoreBridgeHandlesStreamStartAndUnconfiguredWarmupSafely() async throws {
         let core = VoxtCore()
-        // OpenAI Whisper preset is batch-only: streamStart returns streaming=false cleanly without error.
-        let start = try await core.streamStart(StreamStartRequest(preset: "openai", key: "sk-test"))
+        // Custom/local OpenAI-compatible endpoint is batch-only: streamStart returns streaming=false cleanly without error.
+        let start = try await core.streamStart(StreamStartRequest(
+            preset: "openai",
+            endpoint: "http://127.0.0.1:9000/v1/audio/transcriptions",
+            key: "sk-test"
+        ))
         #expect(start.streaming == false)
         // Warmup without a provider never throws.
         let warm = try await core.warmup(WarmupRequest(provider: nil))

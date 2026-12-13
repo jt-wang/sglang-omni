@@ -1,0 +1,140 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+)
+
+func TestRealtimeTranscriptionStreamsPartialsAndFinishesFast(t *testing.T) {
+	var gotAuth, gotBeta, gotPath, gotQuery string
+	var gotUpdate map[string]any
+	var appendedCount int
+	var committed bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotBeta = r.Header.Get("OpenAI-Beta")
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "ok")
+
+		ctx := r.Context()
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"transcription_session.created"}`))
+
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var msg map[string]any
+			if err := json.Unmarshal(data, &msg); err != nil {
+				continue
+			}
+			switch msg["type"] {
+			case "transcription_session.update":
+				gotUpdate = msg
+			case "input_audio_buffer.append":
+				appendedCount++
+				if appendedCount == 1 {
+					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input_audio_buffer.committed","item_id":"item_1"}`))
+					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.delta","item_id":"item_1","delta":"Hello"}`))
+					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_1","transcript":"Hello world."}`))
+				}
+			case "input_audio_buffer.commit":
+				committed = true
+				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input_audio_buffer.committed","item_id":"item_2"}`))
+				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_2","transcript":"This is fast."}`))
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client, err := New(asr.Config{
+		Endpoint:   srv.URL + "/v1/audio/transcriptions",
+		Model:      "gpt-4o-mini-transcribe",
+		Key:        "sk-test-key",
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	client.realtimeEndpoint = "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/realtime?intent=transcription"
+	if !client.Caps().Stream {
+		t.Fatalf("expected Stream capability when realtimeEndpoint is configured")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := client.Open(ctx, asr.StreamRequest{
+		SampleRate: 16000,
+		Lang:       "en",
+		Hints:      []string{"Voxt"},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer stream.Close()
+
+	// Send first 200ms chunk and wait deterministically for the server VAD turn to commit & emit piece.
+	chunk := make([]byte, 16000*2/5)
+	if err := stream.Send(chunk); err != nil {
+		t.Fatalf("Send 1: %v", err)
+	}
+	var gotPartial, gotFinal string
+	sentSecond := false
+	for ev := range stream.Events() {
+		switch ev.Kind {
+		case asr.EventPartial:
+			gotPartial = ev.Text
+		case asr.EventPiece:
+			if !sentSecond {
+				sentSecond = true
+				// First VAD turn completed; now send trailing audio and Finish.
+				if err := stream.Send(chunk); err != nil {
+					t.Fatalf("Send 2: %v", err)
+				}
+				if err := stream.Finish(); err != nil {
+					t.Fatalf("Finish: %v", err)
+				}
+			}
+		case asr.EventFinal:
+			gotFinal = ev.Result.Text
+		case asr.EventError:
+			t.Fatalf("unexpected error event: %v", ev.Err)
+		}
+	}
+
+	if gotAuth != "Bearer sk-test-key" || gotBeta != "realtime=v1" || gotPath != "/v1/realtime" || gotQuery != "intent=transcription" {
+		t.Fatalf("unexpected handshake: auth=%q beta=%q path=%q query=%q", gotAuth, gotBeta, gotPath, gotQuery)
+	}
+	if gotUpdate == nil || !committed || appendedCount != 2 {
+		t.Fatalf("expected update+2 appends+commit, got update=%v appends=%d committed=%v", gotUpdate != nil, appendedCount, committed)
+	}
+	if !strings.Contains(gotPartial, "Hello") {
+		t.Fatalf("expected partial transcript, got %q", gotPartial)
+	}
+	if gotFinal != "Hello world. This is fast." {
+		t.Fatalf("unexpected final transcript: %q", gotFinal)
+	}
+}
+
+func TestResamplePCM1616kTo24kLength(t *testing.T) {
+	in := make([]byte, 1600*2) // 100 ms @ 16 kHz
+	out := resamplePCM16(in, 16000, 24000)
+	if len(out) != 2400*2 {
+		t.Fatalf("expected 4800 bytes (100 ms @ 24 kHz), got %d", len(out))
+	}
+}

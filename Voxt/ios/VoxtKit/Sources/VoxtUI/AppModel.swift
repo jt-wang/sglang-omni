@@ -422,15 +422,16 @@ public final class AppModel: ObservableObject {
             ? (sp?.endpoint ?? (settings.speech.preset == "openai" ? "https://api.openai.com/v1/audio/transcriptions" : ""))
             : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedSpeechModel = settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (sp?.defaultModel ?? (settings.speech.preset == "openai" ? "whisper-1" : ""))
+            ? (sp?.defaultModel ?? (settings.speech.preset == "openai" ? "gpt-4o-mini-transcribe" : ""))
             : settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedLLMBase = settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (lp?.baseURL ?? (settings.languageModel.preset == "openai" ? "https://api.openai.com/v1" : ""))
             : settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedLLMModel = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (lp?.defaultModel ?? "")
+            ? (lp?.defaultModel ?? (settings.languageModel.preset == "openai" ? "gpt-4.1-mini" : ""))
             : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let speechLang: String? = settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
+        let terms = settings.activeTerms.map(\.term)
         let cfg = ExperimentalKeyboardMicConfig(
             enabled: settings.developer.experimentalInKeyboardMic,
             speechEngine: settings.speech.engine.rawValue,
@@ -451,7 +452,9 @@ public final class AppModel: ObservableObject {
             translateCleanup: settings.translate.cleanup,
             translateTargetLanguage: settings.translate.targetLanguage,
             translatePrompt: settings.translate.prompt,
-            mainLanguage: settings.mainLanguage()
+            mainLanguage: settings.mainLanguage(),
+            dictionaryTerms: terms,
+            dictionaryNotes: settings.activeNotes ?? ""
         )
         try? channel.setExperimentalMicConfig(cfg)
     }
