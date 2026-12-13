@@ -526,6 +526,7 @@ public struct VoxtVoiceCaptureCapsule: View {
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(capsuleForeground)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .padding(.horizontal, VoxtSpacing.sp3)
                 }

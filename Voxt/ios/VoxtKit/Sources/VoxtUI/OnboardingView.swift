@@ -21,6 +21,7 @@ struct OnboardingView: View {
                 OnboardingProgressBar(filled: step.rawValue + 1, total: OnboardingProgress.Step.allCases.count)
                     .padding(.horizontal, VoxtSpacing.gutter)
                     .padding(.top, VoxtSpacing.sp3)
+                    .voxtReadableColumn(maxWidth: 560)
             }
             switch step {
             case .welcome:
@@ -86,6 +87,7 @@ private struct OnboardingPage<Content: View>: View {
                 .padding(.horizontal, VoxtSpacing.gutter)
                 .padding(.top, VoxtSpacing.sp5)
                 .padding(.bottom, VoxtSpacing.sp6)
+                .voxtReadableColumn(maxWidth: 560)
             }
 
             VStack(spacing: VoxtSpacing.sp2) {
@@ -100,9 +102,9 @@ private struct OnboardingPage<Content: View>: View {
                         .accessibilityIdentifier("onboarding.skip")
                 }
             }
-            .frame(maxWidth: .infinity)
             .padding(.horizontal, VoxtSpacing.gutter)
             .padding(.bottom, VoxtSpacing.sp4)
+            .voxtReadableColumn(maxWidth: 560)
         }
     }
 }

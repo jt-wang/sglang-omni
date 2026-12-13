@@ -67,3 +67,12 @@ public enum VoxtMotion {
         reduceMotion ? nil : animation
     }
 }
+
+public extension View {
+    /// Centers content inside a comfortable readable column on iPad / regular-width
+    /// viewports while spanning edge-to-edge on compact iPhones.
+    func voxtReadableColumn(maxWidth: CGFloat = 680) -> some View {
+        frame(maxWidth: maxWidth)
+            .frame(maxWidth: .infinity)
+    }
+}

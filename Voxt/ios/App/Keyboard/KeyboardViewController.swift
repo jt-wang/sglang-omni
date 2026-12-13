@@ -47,7 +47,8 @@ final class KeyboardViewController: UIInputViewController {
         addChild(host)
         view.addSubview(host.view)
 
-        let height = view.heightAnchor.constraint(equalToConstant: 248)
+        let keyboardHeight: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 284 : 248
+        let height = view.heightAnchor.constraint(equalToConstant: keyboardHeight)
         height.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),

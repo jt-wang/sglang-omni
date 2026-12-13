@@ -66,10 +66,12 @@ struct VoiceView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 168)
+                .voxtReadableColumn()
             }
             .scrollDismissesKeyboard(.interactively)
 
             floatingVoiceStage
+                .voxtReadableColumn()
         }
         .background(
             (theme.isDark ? theme.colors.groupedCanvas.color : Color(red: 0.961, green: 0.961, blue: 0.969))
@@ -279,39 +281,60 @@ struct VoiceView: View {
                 .accessibilityIdentifier("voice.source")
             }
 
-            HStack(spacing: VoxtSpacing.sp2) {
-                if session.feature == .translate || session.turns.isEmpty {
-                    Button(L("Paste")) {
-                        session.source = Clipboard.text ?? session.source
-                    }
-                    .buttonStyle(.voxt(.subtle, size: .compact))
-                    .disabled(session.isBusy)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: VoxtSpacing.sp2) {
+                    composerPrimaryActions
+                    Spacer(minLength: 0)
+                    composerSecondaryActions
                 }
-                if !session.source.isEmpty && (session.feature == .translate || session.turns.isEmpty) {
-                    Button(L("Clear")) {
-                        session.source = ""
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        composerPrimaryActions
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.voxt(.ghost, size: .compact))
-                    .disabled(session.isBusy)
-                }
-                if session.feature == .translate {
-                    Button(L("Translate text")) {
-                        editing = false
-                        session.translateTyped()
+                    if session.feature == .rewrite && !session.turns.isEmpty {
+                        composerSecondaryActions
                     }
-                    .buttonStyle(.voxt(session.source.isEmpty ? .secondary : .primary, size: .compact))
-                    .disabled(session.isBusy || session.source.isEmpty)
-                    .accessibilityIdentifier("voice.translate")
-                }
-                Spacer(minLength: 0)
-                if session.feature == .rewrite && !session.turns.isEmpty {
-                    Button(L("New conversation")) {
-                        session.clearConversation()
-                    }
-                    .buttonStyle(.voxt(.subtle, size: .compact))
-                    .disabled(session.isBusy)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var composerPrimaryActions: some View {
+        if session.feature == .translate || session.turns.isEmpty {
+            Button(L("Paste")) {
+                session.source = Clipboard.text ?? session.source
+            }
+            .buttonStyle(.voxt(.subtle, size: .compact))
+            .disabled(session.isBusy)
+        }
+        if !session.source.isEmpty && (session.feature == .translate || session.turns.isEmpty) {
+            Button(L("Clear")) {
+                session.source = ""
+            }
+            .buttonStyle(.voxt(.ghost, size: .compact))
+            .disabled(session.isBusy)
+        }
+        if session.feature == .translate {
+            Button(L("Translate text")) {
+                editing = false
+                session.translateTyped()
+            }
+            .buttonStyle(.voxt(session.source.isEmpty ? .secondary : .primary, size: .compact))
+            .disabled(session.isBusy || session.source.isEmpty)
+            .accessibilityIdentifier("voice.translate")
+        }
+    }
+
+    @ViewBuilder
+    private var composerSecondaryActions: some View {
+        if session.feature == .rewrite && !session.turns.isEmpty {
+            Button(L("New conversation")) {
+                session.clearConversation()
+            }
+            .buttonStyle(.voxt(.subtle, size: .compact))
+            .disabled(session.isBusy)
         }
     }
 
@@ -383,54 +406,29 @@ struct VoiceView: View {
                     VoxtGlassContainer(spacing: 12) {
                         switch session.state {
                         case .recording:
-                            HStack(spacing: VoxtSpacing.sp3) {
-                                VoxtCancelConfirmButton(
-                                    cancelAccessibilityLabel: L("Cancel"),
-                                    confirmTitle: L("Discard?"),
-                                    height: 44
-                                ) {
-                                    session.cancel()
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: VoxtSpacing.sp3) {
+                                    recordingCancelButton
+                                    recordingCapsule(width: 204)
+                                    Color.clear.frame(width: 44, height: 44)
                                 }
-                                .voxtGlassID("voice.stage.cancel", in: stageNamespace)
-
-                                VoxtVoiceCaptureCapsule(
-                                    mode: .recording(levels: session.levels, level: session.level),
-                                    width: 204,
-                                    height: 54,
-                                    accessibilityLabel: L("Stop recording")
-                                ) {
-                                    VoxtHaptics.mediumImpact()
-                                    session.stop()
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    recordingCancelButton
+                                    recordingCapsule(width: 184)
                                 }
-                                .accessibilityIdentifier("voice.record")
-
-                                Color.clear.frame(width: 44, height: 44)
                             }
 
                         case .starting, .recognizing, .composing:
-                            HStack(spacing: VoxtSpacing.sp3) {
-                                VoxtIconButton(
-                                    symbol: "xmark",
-                                    style: .glass,
-                                    diameter: 44,
-                                    accessibilityLabel: L("Cancel")
-                                ) {
-                                    VoxtHaptics.lightImpact()
-                                    session.cancel()
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: VoxtSpacing.sp3) {
+                                    processingCancelButton
+                                    processingCapsule(width: 204)
+                                    Color.clear.frame(width: 44, height: 44)
                                 }
-                                .voxtGlassID("voice.stage.cancel", in: stageNamespace)
-
-                                VoxtVoiceCaptureCapsule(
-                                    mode: .processing(label: processingShortLabel),
-                                    width: 204,
-                                    height: 54,
-                                    accessibilityLabel: L("Cancel")
-                                ) {
-                                    session.cancel()
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    processingCancelButton
+                                    processingCapsule(width: 184)
                                 }
-                                .accessibilityIdentifier("voice.record")
-
-                                Color.clear.frame(width: 44, height: 44)
                             }
 
                         case .idle, .done, .failed:
@@ -522,6 +520,55 @@ struct VoiceView: View {
         default: return L("Recognising speech…")
         }
     }
+
+    private var recordingCancelButton: some View {
+        VoxtCancelConfirmButton(
+            cancelAccessibilityLabel: L("Cancel"),
+            confirmTitle: L("Discard?"),
+            height: 44
+        ) {
+            session.cancel()
+        }
+        .voxtGlassID("voice.stage.cancel", in: stageNamespace)
+    }
+
+    private func recordingCapsule(width: CGFloat) -> some View {
+        VoxtVoiceCaptureCapsule(
+            mode: .recording(levels: session.levels, level: session.level),
+            width: width,
+            height: 54,
+            accessibilityLabel: L("Stop recording")
+        ) {
+            VoxtHaptics.mediumImpact()
+            session.stop()
+        }
+        .accessibilityIdentifier("voice.record")
+    }
+
+    private var processingCancelButton: some View {
+        VoxtIconButton(
+            symbol: "xmark",
+            style: .glass,
+            diameter: 44,
+            accessibilityLabel: L("Cancel")
+        ) {
+            VoxtHaptics.lightImpact()
+            session.cancel()
+        }
+        .voxtGlassID("voice.stage.cancel", in: stageNamespace)
+    }
+
+    private func processingCapsule(width: CGFloat) -> some View {
+        VoxtVoiceCaptureCapsule(
+            mode: .processing(label: processingShortLabel),
+            width: width,
+            height: 54,
+            accessibilityLabel: L("Cancel")
+        ) {
+            session.cancel()
+        }
+        .accessibilityIdentifier("voice.record")
+    }
 }
 
 /// The session's result: elevated monochrome card with inline editing,
@@ -591,47 +638,7 @@ struct ResultCard: View {
                     if let problem = session.warningProblem {
                         VoxtNotice(tone: .warning, message: L("Kept as recognised: %@", problem.message))
                     }
-                    HStack(spacing: VoxtSpacing.sp2) {
-                        if isEditingResult {
-                            Button(L("Done")) {
-                                commitEdit()
-                            }
-                            .buttonStyle(.voxt(.primary, size: .compact))
-
-                            Button(L("Cancel")) {
-                                cancelEdit()
-                            }
-                            .buttonStyle(.voxt(.ghost, size: .compact))
-
-                            Spacer(minLength: 0)
-                        } else {
-                            VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
-                                Clipboard.copy(session.result)
-                            }
-                            Button {
-                                beginEdit()
-                            } label: {
-                                Label(L("Edit"), systemImage: "pencil")
-                            }
-                            .buttonStyle(.voxt(.subtle, size: .compact))
-                            .accessibilityIdentifier("voice.result.edit")
-
-                            ShareLink(item: session.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
-                                .buttonStyle(.voxt(.subtle, size: .compact))
-                            Spacer(minLength: 0)
-                            if session.feature == .transcribe {
-                                Button(L("Translate")) {
-                                    onHandoff(.translate)
-                                }
-                                .buttonStyle(.voxt(.ghost, size: .compact))
-
-                                Button(L("Rewrite")) {
-                                    onHandoff(.rewrite)
-                                }
-                                .buttonStyle(.voxt(.ghost, size: .compact))
-                            }
-                        }
-                    }
+                    resultActionBar
                     if !session.speech.isEmpty && session.speech != session.result {
                         DisclosureGroup(L("What was recognised")) {
                             Text(session.speech)
@@ -712,6 +719,106 @@ struct ResultCard: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
+    }
+
+    @ViewBuilder
+    private var resultActionBar: some View {
+        if isEditingResult {
+            HStack(spacing: VoxtSpacing.sp2) {
+                Button(L("Done")) {
+                    commitEdit()
+                }
+                .buttonStyle(.voxt(.primary, size: .compact))
+
+                Button(L("Cancel")) {
+                    cancelEdit()
+                }
+                .buttonStyle(.voxt(.ghost, size: .compact))
+
+                Spacer(minLength: 0)
+            }
+        } else {
+            // Single sleek row on wide screens (iPad / Pro Max when text fits);
+            // balanced 2-row footer on compact & standard iPhones (SE 375pt, iPhone 14/15/16 390pt)
+            // so action pills never squeeze or wrap mid-word.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: VoxtSpacing.sp2) {
+                    primaryOutputActions
+                    Spacer(minLength: VoxtSpacing.sp2)
+                    if session.feature == .transcribe {
+                        handoffActions
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        primaryOutputActions
+                        Spacer(minLength: 0)
+                    }
+                    if session.feature == .transcribe {
+                        Divider()
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            handoffActions
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
+                            Clipboard.copy(session.result)
+                        }
+                        editActionButton
+                        Spacer(minLength: 0)
+                    }
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        shareActionButton
+                        if session.feature == .transcribe {
+                            handoffActions
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var primaryOutputActions: some View {
+        VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
+            Clipboard.copy(session.result)
+        }
+        editActionButton
+        shareActionButton
+    }
+
+    private var editActionButton: some View {
+        Button {
+            beginEdit()
+        } label: {
+            Label(L("Edit"), systemImage: "pencil")
+        }
+        .buttonStyle(.voxt(.subtle, size: .compact))
+        .accessibilityIdentifier("voice.result.edit")
+    }
+
+    private var shareActionButton: some View {
+        ShareLink(item: session.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
+            .buttonStyle(.voxt(.subtle, size: .compact))
+    }
+
+    @ViewBuilder
+    private var handoffActions: some View {
+        Button(L("Translate")) {
+            onHandoff(.translate)
+        }
+        .buttonStyle(.voxt(.ghost, size: .compact))
+
+        Button(L("Rewrite")) {
+            onHandoff(.rewrite)
+        }
+        .buttonStyle(.voxt(.ghost, size: .compact))
     }
 
     private func beginEdit() {

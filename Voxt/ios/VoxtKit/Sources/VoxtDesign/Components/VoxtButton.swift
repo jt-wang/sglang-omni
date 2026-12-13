@@ -78,6 +78,9 @@ public struct VoxtButtonStyle: ButtonStyle {
         let pressed = configuration.isPressed
         let base = configuration.label
             .font(size.font)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .fixedSize(horizontal: !fullWidth, vertical: true)
             .foregroundStyle(foreground)
             .padding(.horizontal, size.horizontalPadding)
             .frame(minHeight: size.minHeight)

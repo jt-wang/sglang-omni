@@ -3,6 +3,8 @@ import Testing
 import VoxtBridge
 @testable import VoxtDesign
 @testable import VoxtKeyboard
+@testable import VoxtKit
+@testable import VoxtUI
 #if os(macOS)
 import AppKit
 #endif
@@ -132,6 +134,124 @@ import AppKit
         }
         try writeSnapshot(capsulePreview, name: "siri-wave-light.png", dark: false)
         try writeSnapshot(capsulePreview, name: "siri-wave-dark.png", dark: true)
+    }
+
+    @Test @MainActor func resultCardStaysCompactWithoutLetterWrappingAcrossPhoneWidths() async {
+        let harness = Harness(speech: "哈哈哈")
+        harness.core.answer = ProcessResult(text: "哈哈哈", latencyMillis: 1)
+        let session = harness.session(.transcribe)
+        await session.start()
+        session.stop()
+        await session.settled()
+        #expect(session.state == SessionState.done && session.result == "哈哈哈")
+
+        // Verify ResultCard height stays tight on narrow iPhone SE (375pt), iPhone 14 (390pt),
+        // Pro Max (440pt), and wide iPad (834pt) in both English and Simplified Chinese.
+        // Broken letter-by-letter button wrapping ("C/o/p/y") inflated height past 230pt.
+        for (lang, maxExpectedHeight): (String, CGFloat) in [("en", 195), ("zh-Hans", 195)] {
+            for width: CGFloat in [375, 390, 440, 834] {
+                let card = ResultCard(session: session)
+                    .padding(.horizontal, 16)
+                    .voxtReadableColumn()
+                    .frame(width: width)
+                    .voxtThemed()
+                    .environment(\.locale, AppLocalization.locale(for: lang))
+                let hosting = NSHostingView(rootView: card)
+                let size = hosting.fittingSize
+                let msg = "ResultCard height \(Int(size.height))pt at width \(Int(width))pt (\(lang)) suggests broken button wrapping"
+                #expect(size.height > 70 && size.height <= maxExpectedHeight, Comment(rawValue: msg))
+            }
+        }
+    }
+
+    @Test @MainActor func multiDeviceMatrixRendersSnapshotsWhenRequested() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["VOXT_RENDER_DEVICE_MATRIX_DIR"], !dir.isEmpty else {
+            return
+        }
+        let outDir = URL(fileURLWithPath: dir, isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("matrix-snap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        func renderPNG(_ view: some View, width: CGFloat, height: CGFloat, lang: String, dark: Bool, name: String) throws {
+            let bg = dark ? Color(red: 0.086, green: 0.086, blue: 0.094) : Color(red: 0.961, green: 0.961, blue: 0.969)
+            let wrapped = view
+                .frame(width: width, height: height)
+                .background(bg)
+                .voxtThemed()
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .environment(\.locale, AppLocalization.locale(for: lang))
+            let renderer = ImageRenderer(content: wrapped)
+            renderer.scale = 2.0
+            guard let cgImage = renderer.cgImage else { return }
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try png.write(to: outDir.appendingPathComponent(name))
+            }
+        }
+
+        let devices: [(String, CGFloat, CGFloat, CGFloat)] = [
+            ("iphone-se-375", 375, 667, 248),
+            ("iphone-14-390", 390, 844, 248),
+            ("iphone-16pm-440", 440, 956, 248),
+            ("ipad-air-834", 834, 1194, 284),
+        ]
+
+        for (tag, w, h, kbH) in devices {
+            for (lang, sampleText) in [("en", "哈哈哈"), ("zh-Hans", "你好")] {
+                for dark in [false, true] {
+                    let mode = dark ? "dark" : "light"
+                    let appDir = tmp.appendingPathComponent("\(tag)-\(lang)-\(mode)")
+                    try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+                    let settingsStore = SettingsStore(directory: appDir)
+                    var settings = AppSettings()
+                    settings.general.language = lang
+                    try settingsStore.save(settings)
+
+                    let harness = Harness(speech: sampleText, history: HistoryStore(directory: appDir))
+                    harness.core.answer = ProcessResult(text: sampleText, latencyMillis: 1)
+                    let model = AppModel(
+                        core: harness.core,
+                        keys: harness.keys,
+                        recorder: FakeRecorder(),
+                        directory: appDir,
+                        saveDelay: .zero,
+                        microphoneAllowed: { true }
+                    )
+                    let session = harness.session(.transcribe, settings: model.settings)
+                    await session.start()
+                    session.stop()
+                    await session.settled()
+
+                    let cardCanvas = ZStack(alignment: .bottom) {
+                        VStack(spacing: VoxtSpacing.sp4) {
+                            ResultCard(session: session)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 24)
+                        .voxtReadableColumn()
+
+                        VoiceView(model: model, session: session)
+                            .frame(height: 160)
+                    }
+                    try renderPNG(cardCanvas, width: w, height: h, lang: lang, dark: dark, name: "voice-\(tag)-\(lang)-\(mode).png")
+                }
+            }
+
+            let kbDir = tmp.appendingPathComponent("kb-\(tag)")
+            try FileManager.default.createDirectory(at: kbDir, withIntermediateDirectories: true)
+            let channel = DictationChannel(directory: kbDir, name: "test.voxt.\(tag)")
+            try channel.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(60)))
+            let kbModel = KeyboardModel(channel: channel, input: PreviewTextInput(), openApp: { _ in })
+            for dark in [false, true] {
+                let mode = dark ? "dark" : "light"
+                let kbView = KeyboardView(model: kbModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Send", returnKeyProminent: true)
+                try renderPNG(kbView, width: w, height: kbH, lang: "en", dark: dark, name: "kb-\(tag)-\(mode).png")
+            }
+        }
     }
     #endif
 }

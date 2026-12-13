@@ -75,6 +75,7 @@ public struct VoxtStatusPill<Leading: View, Trailing: View>: View {
             .font(.system(size: 12.5, weight: .semibold))
             .foregroundStyle(theme.colors.textPrimary.color)
             .lineLimit(1)
+            .minimumScaleFactor(0.85)
         if let textIdentifier {
             view.accessibilityIdentifier(textIdentifier)
         } else {

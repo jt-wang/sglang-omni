@@ -84,6 +84,7 @@ public struct KeyboardView: View {
                 .padding(.horizontal, 8)
                 .padding(.bottom, VoxtSpacing.sp2)
         }
+        .frame(maxWidth: 540, maxHeight: .infinity)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.voxtTheme, theme)
         .tint(theme.colors.ink.color)
@@ -463,29 +464,18 @@ public struct KeyboardView: View {
     private var listeningStage: some View {
         VStack(spacing: 8) {
             VoxtGlassContainer(spacing: 16) {
-                HStack(spacing: 14) {
-                    VoxtCancelConfirmButton(
-                        cancelAccessibilityLabel: K("Cancel"),
-                        confirmTitle: K("Discard?"),
-                        height: 46
-                    ) {
-                        model.cancel()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) {
+                        listeningCancelButton
+                        listeningCapsule(width: 184)
+                        Color.clear
+                            .frame(width: 46, height: 46)
+                            .accessibilityHidden(true)
                     }
-                    .voxtGlassID("kb.cancel", in: stageNamespace)
-
-                    VoxtVoiceCaptureCapsule(
-                        mode: .recording(levels: model.levels, level: level),
-                        width: 184,
-                        height: 50,
-                        accessibilityLabel: K("Finish")
-                    ) {
-                        VoxtHaptics.mediumImpact()
-                        model.finish()
+                    HStack(spacing: 10) {
+                        listeningCancelButton
+                        listeningCapsule(width: 172)
                     }
-
-                    Color.clear
-                        .frame(width: 46, height: 46)
-                        .accessibilityHidden(true)
                 }
             }
 
@@ -507,34 +497,44 @@ public struct KeyboardView: View {
         .padding(.horizontal, VoxtSpacing.sp4)
     }
 
+    private var listeningCancelButton: some View {
+        VoxtCancelConfirmButton(
+            cancelAccessibilityLabel: K("Cancel"),
+            confirmTitle: K("Discard?"),
+            height: 46
+        ) {
+            model.cancel()
+        }
+        .voxtGlassID("kb.cancel", in: stageNamespace)
+    }
+
+    private func listeningCapsule(width: CGFloat) -> some View {
+        VoxtVoiceCaptureCapsule(
+            mode: .recording(levels: model.levels, level: level),
+            width: width,
+            height: 50,
+            accessibilityLabel: K("Finish")
+        ) {
+            VoxtHaptics.mediumImpact()
+            model.finish()
+        }
+    }
+
     private func processingStage(translating: Bool) -> some View {
         VStack(spacing: 8) {
             VoxtGlassContainer(spacing: 16) {
-                HStack(spacing: 16) {
-                    VoxtIconButton(
-                        symbol: "xmark",
-                        style: .glass,
-                        diameter: 48,
-                        accessibilityLabel: K("Cancel")
-                    ) {
-                        VoxtHaptics.lightImpact()
-                        model.cancelProcessing()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        processingCancelButton
+                        processingCapsule(translating: translating, width: 172)
+                        Color.clear
+                            .frame(width: 48, height: 48)
+                            .accessibilityHidden(true)
                     }
-                    .voxtGlassID("kb.cancel", in: stageNamespace)
-
-                    VoxtVoiceCaptureCapsule(
-                        mode: .processing(label: translating ? K("Translating…") : K("Transcribing…")),
-                        width: 172,
-                        height: 50,
-                        accessibilityLabel: K("Tap to cancel")
-                    ) {
-                        VoxtHaptics.lightImpact()
-                        model.cancelProcessing()
+                    HStack(spacing: 10) {
+                        processingCancelButton
+                        processingCapsule(translating: translating, width: 164)
                     }
-
-                    Color.clear
-                        .frame(width: 48, height: 48)
-                        .accessibilityHidden(true)
                 }
             }
 
@@ -544,6 +544,31 @@ public struct KeyboardView: View {
                 .frame(minHeight: 26)
         }
         .padding(.horizontal, VoxtSpacing.sp4)
+    }
+
+    private var processingCancelButton: some View {
+        VoxtIconButton(
+            symbol: "xmark",
+            style: .glass,
+            diameter: 48,
+            accessibilityLabel: K("Cancel")
+        ) {
+            VoxtHaptics.lightImpact()
+            model.cancelProcessing()
+        }
+        .voxtGlassID("kb.cancel", in: stageNamespace)
+    }
+
+    private func processingCapsule(translating: Bool, width: CGFloat) -> some View {
+        VoxtVoiceCaptureCapsule(
+            mode: .processing(label: translating ? K("Translating…") : K("Transcribing…")),
+            width: width,
+            height: 50,
+            accessibilityLabel: K("Tap to cancel")
+        ) {
+            VoxtHaptics.lightImpact()
+            model.cancelProcessing()
+        }
     }
 
     private var offStage: some View {
