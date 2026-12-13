@@ -21,9 +21,10 @@ struct KeyboardInsertionEvalTests {
             case dropFirst(Int)
             /// Simulates a host that silently ignores every insertText.
             case dropAll
-            /// Simulates WKWebView/Safari where insertText lands, but documentContextBeforeInput
-            /// does not reflect the new text until `asyncLag` later.
-            case asyncReadBack(Duration)
+            /// Simulates WKWebView/Safari where insertText lands immediately, but
+            /// documentContextBeforeInput only catches up after the next XPC tick
+            /// (triggered deterministically by `flushDeferredReadBack()`).
+            case deferredReadBack
         }
 
         var isReadyForInput = true
@@ -38,6 +39,10 @@ struct KeyboardInsertionEvalTests {
         var documentContextBeforeInput: String? { isReadyForInput ? visibleBefore : nil }
         var documentContextAfterInput: String? { isReadyForInput ? "" : nil }
         var selectedText: String? { nil }
+
+        func flushDeferredReadBack() {
+            visibleBefore = text
+        }
 
         func insertText(_ s: String) {
             guard isReadyForInput else { return }
@@ -55,14 +60,8 @@ struct KeyboardInsertionEvalTests {
                 visibleBefore = text
             case .dropAll:
                 return
-            case .asyncReadBack(let lag):
+            case .deferredReadBack:
                 text += s
-                // Host updates its internal buffer immediately, but XPC read-back lags.
-                let snapshot = text
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: lag)
-                    self?.visibleBefore = snapshot
-                }
             }
         }
 
@@ -152,16 +151,20 @@ struct KeyboardInsertionEvalTests {
 
     @Test func scenario5_asyncHostReadBackNeverDoubleInserts() async {
         let (model, channel, input) = makeModel()
-        // Host reflects text in documentContextBeforeInput 15 ms after insertText,
-        // before the 40 ms verification check runs -> MUST NOT retry or duplicate!
-        input.mode = .asyncReadBack(.milliseconds(15))
+        model.insertionVerifyDelay = .milliseconds(80)
+        // Host updates its internal buffer immediately, while XPC read-back catches up
+        // right before the verification check runs -> MUST NOT retry or duplicate!
+        input.mode = .deferredReadBack
         model.appear()
 
         try! channel.publish(KeyboardModelTests.alive(.done, resultID: 5, result: "不重复插入", command: 1))
         model.refresh()
-        #expect(input.insertCalls.count == 1)
+        #expect(input.insertCalls == ["不重复插入"] && !model.canUndo)
 
-        try? await Task.sleep(for: .milliseconds(90))
+        // Simulate XPC read-back catching up before the verification window completes.
+        input.flushDeferredReadBack()
+
+        await waitUntil(seconds: 3) { model.canUndo }
         #expect(input.text == "不重复插入")
         #expect(input.insertCalls == ["不重复插入"], "async read-back must never trigger duplicate insertion")
         #expect(model.canUndo && model.recoveryText == nil)

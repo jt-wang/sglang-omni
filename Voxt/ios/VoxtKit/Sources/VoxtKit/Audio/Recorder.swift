@@ -55,8 +55,9 @@ protocol AudioSessionDriver: AnyObject {
     func removeObservers(_ observers: [NSObjectProtocol])
 }
 
-/// Audio-engine abstraction so tap installation, teardown, route changes, and
-/// media-services rebuilds are deterministically testable in CI.
+/// Engine driver for active microphone capture. `stopAndReset()` / `rebuild()`
+/// never access `inputNode` unless a tap was actually installed, so idle
+/// keep-alive sessions never open hardware mic capture (no orange privacy dot).
 protocol AudioEngineDriver: AnyObject {
     var isRunning: Bool { get }
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
@@ -64,6 +65,17 @@ protocol AudioEngineDriver: AnyObject {
     func rebuild()
     func observeConfigurationChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol
     func removeObserver(_ observer: NSObjectProtocol)
+}
+
+/// Lightweight silent-output keep-alive driver used while a held keyboard
+/// dictation session is idle: keeps the background audio assertion alive under
+/// `.mixWithOthers` without registering Now Playing metadata (no Lock Screen /
+/// Notification Center media card) and without opening `inputNode` (no orange
+/// microphone indicator dot while idle).
+protocol AudioKeepAliveDriver: AnyObject {
+    var isActive: Bool { get }
+    func start() throws
+    func stop()
 }
 
 /// Converts incoming microphone buffers of any hardware format (8/16/24/44.1/48 kHz,
@@ -202,6 +214,7 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
 
 private final class SystemAudioEngineDriver: AudioEngineDriver {
     private var engine = AVAudioEngine()
+    private var tapInstalled = false
 
     var isRunning: Bool {
         engine.isRunning
@@ -221,6 +234,7 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
         input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
             onBuffer(buffer)
         }
+        tapInstalled = true
         do {
             engine.prepare()
             try engine.start()
@@ -231,7 +245,10 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
     }
 
     func stopAndReset() {
-        engine.inputNode.removeTap(onBus: 0)
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         engine.stop()
         engine.reset()
     }
@@ -239,6 +256,7 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
     func rebuild() {
         stopAndReset()
         engine = AVAudioEngine()
+        tapInstalled = false
     }
 
     func observeConfigurationChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol {
@@ -249,6 +267,59 @@ private final class SystemAudioEngineDriver: AudioEngineDriver {
 
     func removeObserver(_ observer: NSObjectProtocol) {
         NotificationCenter.default.removeObserver(observer)
+    }
+}
+
+/// Plays an in-memory 1-second silent WAV loop at volume 0.0 to maintain the
+/// iOS background audio assertion while the keyboard session is idle, without
+/// touching `inputNode` (so iOS hides the orange mic indicator) and without
+/// setting `MPNowPlayingInfoCenter` (so no media card appears on Lock Screen).
+private final class SystemAudioKeepAliveDriver: AudioKeepAliveDriver {
+    private static let silentWAV: Data = {
+        let sampleRate: UInt32 = 16_000
+        let dataSize: UInt32 = sampleRate * 2 // 1.0 s of 16-bit mono zeros
+        var d = Data(capacity: 44 + Int(dataSize))
+        func appendLE(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        func appendLE16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        d.append(contentsOf: "RIFF".utf8)
+        appendLE(36 + dataSize)
+        d.append(contentsOf: "WAVE".utf8)
+        d.append(contentsOf: "fmt ".utf8)
+        appendLE(16)
+        appendLE16(1) // PCM
+        appendLE16(1) // mono
+        appendLE(sampleRate)
+        appendLE(sampleRate * 2) // byteRate
+        appendLE16(2) // blockAlign
+        appendLE16(16) // bitsPerSample
+        d.append(contentsOf: "data".utf8)
+        appendLE(dataSize)
+        d.append(Data(count: Int(dataSize)))
+        return d
+    }()
+
+    private var player: AVAudioPlayer?
+    private(set) var isActive = false
+
+    func start() throws {
+        if isActive, let player, player.isPlaying {
+            return
+        }
+        let p = try AVAudioPlayer(data: Self.silentWAV, fileTypeHint: AVFileType.wav.rawValue)
+        p.numberOfLoops = -1
+        p.volume = 0.0
+        p.prepareToPlay()
+        guard p.play() else {
+            throw RecorderError.noInput
+        }
+        player = p
+        isActive = true
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        isActive = false
     }
 }
 
@@ -272,6 +343,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     private let session: AudioSessionDriver
     private let engine: AudioEngineDriver
+    private let keepAlive: AudioKeepAliveDriver
     private let queue = DispatchQueue(label: "voxt.recorder", qos: .userInitiated)
     private let lock = NSLock()
     private let clock: @Sendable () -> TimeInterval
@@ -297,6 +369,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         self.init(
             session: SystemAudioSessionDriver(),
             engine: SystemAudioEngineDriver(),
+            keepAlive: SystemAudioKeepAliveDriver(),
             clock: { ProcessInfo.processInfo.systemUptime }
         )
     }
@@ -304,10 +377,12 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     init(
         session: AudioSessionDriver = SystemAudioSessionDriver(),
         engine: AudioEngineDriver = SystemAudioEngineDriver(),
+        keepAlive: AudioKeepAliveDriver = SystemAudioKeepAliveDriver(),
         clock: @escaping @Sendable () -> TimeInterval
     ) {
         self.session = session
         self.engine = engine
+        self.keepAlive = keepAlive
         self.clock = clock
     }
 
@@ -333,16 +408,19 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                     if !self.held {
                         try self.open(mixing: false)
                     } else if !self.engine.isRunning {
-                        // A held background session stays mixable (.mixWithOthers) so re-arming
-                        // from the background never triggers OSStatus 560557684.
+                        // A held background session stays mixable (.mixWithOthers) so opening
+                        // inputNode from the background never triggers OSStatus 560557684.
+                        // Keep silent output alive until startEngine() succeeds so there is
+                        // zero background-audio gap.
                         do {
                             try self.rearm(mixing: true)
+                            self.keepAlive.stop()
                         } catch {
                             self.failHeld()
                             throw error
                         }
                     }
-                    self.record(onLevel: onLevel, onInterrupted: onInterrupted) // a held microphone records at once
+                    self.record(onLevel: onLevel, onInterrupted: onInterrupted)
                 })
             }
         }
@@ -352,9 +430,13 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 continuation.resume(with: Result {
-                    if !self.engine.isRunning {
-                        try self.open(mixing: true)
-                    } else if !self.lock.withLock({ self.running }) && !self.mixing {
+                    let activelyRecording = self.lock.withLock { self.running }
+                    if activelyRecording {
+                        // Already recording: stay on the live mic, and switch to silent
+                        // keep-alive once stop() finishes.
+                    } else if !self.sessionActive || !self.keepAlive.isActive {
+                        try self.openIdleHold()
+                    } else if !self.mixing {
                         try self.setCategory(mixing: true)
                     }
                     self.held = true
@@ -385,6 +467,42 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             recordingStartedAt = startedAt
             lastLevelAt = nil
             running = true
+        }
+    }
+
+    /// On the queue: opens a held idle session using silent output keep-alive
+    /// WITHOUT touching AVAudioEngine.inputNode (so iOS hides the orange mic dot).
+    private func openIdleHold() throws {
+        close()
+        do {
+            guard session.recordPermissionGranted else {
+                throw RecorderError.microphoneDenied
+            }
+            try setCategory(mixing: true)
+            try session.setActive(true)
+            sessionActive = true
+            installObservers()
+            try keepAlive.start()
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    /// On the queue: hands a held session back from active mic capture to
+    /// silent-output keep-alive without any background-audio gap, then rebuilds
+    /// AVAudioEngine so CoreAudio releases the hardware mic (orange dot off).
+    private func transitionHeldToIdle() {
+        do {
+            if !sessionActive {
+                try setCategory(mixing: true)
+                try session.setActive(true)
+                sessionActive = true
+            }
+            try keepAlive.start()
+            rebuildEngineObserver()
+        } catch {
+            failHeld()
         }
     }
 
@@ -470,14 +588,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         lost?()
     }
 
-    /// On the queue: re-arms a held microphone, or reports it lost.
+    /// On the queue: re-arms a held idle session with silent output (no mic tap), or reports it lost.
     private func rearmHeld() {
         guard held, !lock.withLock({ running }) else { return }
-        do {
-            try rearm(mixing: true)
-        } catch {
-            failHeld()
-        }
+        transitionHeldToIdle()
     }
 
     static func configurationChangeAction(running: Bool, startedAt: TimeInterval?, now: TimeInterval,
@@ -598,8 +712,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         queue.async {
             if !self.held {
                 self.close()
-            } else if !self.engine.isRunning {
-                self.rearmHeld()
+            } else {
+                // Release hardware microphone immediately so the orange privacy indicator
+                // disappears while silent keep-alive keeps the background session warm.
+                self.transitionHeldToIdle()
             }
         }
         return recording
@@ -639,6 +755,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             onLost = nil
         }
         removeObservers()
+        keepAlive.stop()
         stopEngine()
         if sessionActive {
             sessionActive = false
