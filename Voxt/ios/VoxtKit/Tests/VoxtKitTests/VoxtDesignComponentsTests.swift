@@ -113,6 +113,18 @@ import AppKit
         try writeSnapshot(KeyboardView(model: offModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Return", returnKeyProminent: false), name: "kb-off-light.png", dark: false)
         try writeSnapshot(KeyboardView(model: offModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Return", returnKeyProminent: false), name: "kb-off-dark.png", dark: true)
 
+        // Render edit-to-dictionary suggestion pill in Chinese + Dark/Light mode
+        let learnChannel = DictationChannel(directory: tmp.appendingPathComponent("learn"), name: "test.voxt.learn")
+        try learnChannel.setLanguage("zh-Hans")
+        try learnChannel.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(60)))
+        let learnInput = PreviewTextInput()
+        learnInput.documentContextBeforeInput = "我正在用 Voxt 语音输入法"
+        learnChannel.saveTrackedInsertion(TrackedInsertion(text: "马克斯语音输入法", prefixAnchor: "我正在用 ", documentID: learnInput.documentIdentifier?.uuidString))
+        let learnModel = KeyboardModel(channel: learnChannel, input: learnInput, openApp: { _ in })
+        learnModel.checkForDictionaryCorrection()
+        try writeSnapshot(KeyboardView(model: learnModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "发送", returnKeyProminent: true), name: "kb-learn-light.png", dark: false)
+        try writeSnapshot(KeyboardView(model: learnModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "发送", returnKeyProminent: true), name: "kb-learn-dark.png", dark: true)
+
         let capsulePreview = VStack(spacing: 18) {
             VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.15), width: 184, height: 50, accessibilityLabel: "Low") {}
             VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.55), width: 184, height: 50, accessibilityLabel: "Mid") {}

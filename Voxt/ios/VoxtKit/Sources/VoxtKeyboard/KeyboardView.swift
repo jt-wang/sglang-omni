@@ -389,7 +389,21 @@ public struct KeyboardView: View {
             }
 
         case .speak:
-            if let recovered = model.recoveryText {
+            if let suggestion = model.dictionarySuggestion {
+                dictionarySuggestionPill(suggestion)
+            } else if let learned = model.learnedDictionaryTerm {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    Text(String(format: K("Added \"%@\" to Dictionary"), learned))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(minHeight: 26)
+            } else if let recovered = model.recoveryText {
                 HStack(spacing: 8) {
                     VoxtKeyPill(K("Insert"), symbol: "text.insert") {
                         VoxtHaptics.lightImpact()
@@ -409,6 +423,55 @@ public struct KeyboardView: View {
                     .frame(minHeight: 26)
             }
         }
+    }
+
+    private func dictionarySuggestionPill(_ suggestion: DictionarySuggestion) -> some View {
+        let pairText = suggestion.alias.caseInsensitiveCompare(suggestion.term) == .orderedSame
+            ? suggestion.term
+            : "\(suggestion.alias) → \(suggestion.term)"
+        return HStack(spacing: 6) {
+            Image(systemName: "text.badge.plus")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(theme.colors.textSecondary.color)
+
+            Text(pairText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Button {
+                VoxtHaptics.success()
+                model.acceptDictionarySuggestion()
+            } label: {
+                Text(K("Add to Dictionary"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(theme.colors.onInk.color)
+                    .padding(.horizontal, 9)
+                    .frame(height: 22)
+                    .background(Capsule().fill(theme.colors.ink.color))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                VoxtHaptics.lightImpact()
+                model.dismissDictionarySuggestion()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(K("Dismiss"))
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 5)
+        .frame(height: 30)
+        .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.94) : Color.white.opacity(0.94)))
+        .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
     }
 
     private var listeningStage: some View {

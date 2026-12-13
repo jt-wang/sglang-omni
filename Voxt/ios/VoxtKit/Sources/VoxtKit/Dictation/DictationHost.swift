@@ -16,6 +16,8 @@ public final class DictationHost: ObservableObject {
     @Published public private(set) var active = false
     /// Human-readable reason if the most recent activation failed; nil once active.
     @Published public private(set) var lastError: String?
+    /// Invoked whenever the keyboard extension queues one or more learned dictionary suggestions.
+    public var onLearnedTerms: (([DictionarySuggestion]) -> Void)?
 
     private let channel: DictationChannel
     /// The keyboard's: every change of it is the keyboard's.
@@ -190,6 +192,10 @@ public final class DictationHost: ObservableObject {
 
     /// Runs the keyboard's latest command, once, and drops acknowledged results from disk.
     func handleCommand() {
+        let learned = channel.drainLearnedTerms()
+        if !learned.isEmpty {
+            onLearnedTerms?(learned)
+        }
         var changed = false
         if !state.result.isEmpty && channel.acknowledgedResultID() >= state.resultID {
             state.result = ""

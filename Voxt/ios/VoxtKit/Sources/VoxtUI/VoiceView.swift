@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxtBridge
 import VoxtDesign
 import VoxtKit
 
@@ -34,6 +35,13 @@ struct VoiceView: View {
 
                     ResultCard(
                         session: session,
+                        knownTerms: model.knownDictionaryTerms,
+                        onEditResult: { edited, previous in
+                            model.applyEditedSessionResult(edited, previous: previous)
+                        },
+                        onLearnSuggestion: { suggestion in
+                            model.learnDictionarySuggestion(suggestion)
+                        },
                         onHandoff: { targetFeature in
                             let output = session.result
                             session.feature = targetFeature
@@ -516,13 +524,24 @@ struct VoiceView: View {
     }
 }
 
-/// The session's result: elevated monochrome card with copy confirmation,
-/// share, workflow handoffs, and collapsible raw recognition text.
+/// The session's result: elevated monochrome card with inline editing,
+/// edit-to-dictionary suggestions, copy confirmation, share, workflow handoffs,
+/// and collapsible raw recognition text.
 struct ResultCard: View {
     @ObservedObject var session: VoiceSession
+    var knownTerms: [KnownDictionaryTerm] = []
+    var onEditResult: (String, String) -> Void = { _, _ in }
+    var onLearnSuggestion: (DictionarySuggestion) -> Void = { _ in }
     var onHandoff: (Feature) -> Void = { _ in }
     @Environment(\.locale) private var locale
     @Environment(\.voxtTheme) private var theme
+
+    @State private var isEditingResult = false
+    @State private var editDraft = ""
+    @State private var originalBeforeEdit = ""
+    @State private var dictionarySuggestion: DictionarySuggestion?
+    @State private var learnedTermNotice: String?
+    @FocusState private var resultFieldFocused: Bool
 
     var body: some View {
         let _ = locale
@@ -534,32 +553,84 @@ struct ResultCard: View {
                             .voxtText(.cardTitle)
                             .foregroundStyle(theme.colors.textPrimary.color)
                     }
-                    Text(session.result)
-                        .voxtText(.body)
-                        .foregroundStyle(theme.colors.textPrimary.color)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("voice.result")
+                    if isEditingResult {
+                        TextField(L("Edit transcript"), text: $editDraft, axis: .vertical)
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .focused($resultFieldFocused)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(theme.colors.control.color)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+                            )
+                            .accessibilityIdentifier("voice.result.editor")
+                    } else {
+                        Text(session.result)
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("voice.result")
+                    }
+                    if let suggestion = dictionarySuggestion, !isEditingResult {
+                        dictionarySuggestionBar(suggestion)
+                    } else if let learned = learnedTermNotice, !isEditingResult {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            Text(L("Added \"%@\" to Dictionary", learned))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
                     if let problem = session.warningProblem {
                         VoxtNotice(tone: .warning, message: L("Kept as recognised: %@", problem.message))
                     }
                     HStack(spacing: VoxtSpacing.sp2) {
-                        VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
-                            Clipboard.copy(session.result)
-                        }
-                        ShareLink(item: session.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
-                            .buttonStyle(.voxt(.subtle, size: .compact))
-                        Spacer(minLength: 0)
-                        if session.feature == .transcribe {
-                            Button(L("Translate")) {
-                                onHandoff(.translate)
+                        if isEditingResult {
+                            Button(L("Done")) {
+                                commitEdit()
+                            }
+                            .buttonStyle(.voxt(.primary, size: .compact))
+
+                            Button(L("Cancel")) {
+                                cancelEdit()
                             }
                             .buttonStyle(.voxt(.ghost, size: .compact))
 
-                            Button(L("Rewrite")) {
-                                onHandoff(.rewrite)
+                            Spacer(minLength: 0)
+                        } else {
+                            VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
+                                Clipboard.copy(session.result)
                             }
-                            .buttonStyle(.voxt(.ghost, size: .compact))
+                            Button {
+                                beginEdit()
+                            } label: {
+                                Label(L("Edit"), systemImage: "pencil")
+                            }
+                            .buttonStyle(.voxt(.subtle, size: .compact))
+                            .accessibilityIdentifier("voice.result.edit")
+
+                            ShareLink(item: session.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
+                                .buttonStyle(.voxt(.subtle, size: .compact))
+                            Spacer(minLength: 0)
+                            if session.feature == .transcribe {
+                                Button(L("Translate")) {
+                                    onHandoff(.translate)
+                                }
+                                .buttonStyle(.voxt(.ghost, size: .compact))
+
+                                Button(L("Rewrite")) {
+                                    onHandoff(.rewrite)
+                                }
+                                .buttonStyle(.voxt(.ghost, size: .compact))
+                            }
                         }
                     }
                     if !session.speech.isEmpty && session.speech != session.result {
@@ -576,6 +647,100 @@ struct ResultCard: View {
                     }
                 }
             }
+            .onChange(of: session.state) { _, newState in
+                if newState != .done {
+                    isEditingResult = false
+                    resultFieldFocused = false
+                    dictionarySuggestion = nil
+                    learnedTermNotice = nil
+                }
+            }
         }
+    }
+
+    private func dictionarySuggestionBar(_ suggestion: DictionarySuggestion) -> some View {
+        let pairText = suggestion.alias.caseInsensitiveCompare(suggestion.term) == .orderedSame
+            ? suggestion.term
+            : "\(suggestion.alias) → \(suggestion.term)"
+        return HStack(spacing: 8) {
+            Image(systemName: "text.badge.plus")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(theme.colors.textSecondary.color)
+
+            Text(pairText)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 4)
+
+            Button {
+                VoxtHaptics.success()
+                onLearnSuggestion(suggestion)
+                dictionarySuggestion = nil
+                learnedTermNotice = suggestion.term
+            } label: {
+                Text(L("Add to Dictionary"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.colors.onInk.color)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(Capsule().fill(theme.colors.ink.color))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("voice.result.learnTerm")
+
+            Button {
+                VoxtHaptics.lightImpact()
+                dictionarySuggestion = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("Dismiss"))
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 7)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(theme.colors.control.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+        )
+    }
+
+    private func beginEdit() {
+        originalBeforeEdit = session.result
+        editDraft = session.result
+        learnedTermNotice = nil
+        isEditingResult = true
+        resultFieldFocused = true
+    }
+
+    private func cancelEdit() {
+        isEditingResult = false
+        resultFieldFocused = false
+        editDraft = session.result
+    }
+
+    private func commitEdit() {
+        let trimmed = editDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        isEditingResult = false
+        resultFieldFocused = false
+        guard !trimmed.isEmpty, trimmed != originalBeforeEdit else { return }
+        onEditResult(trimmed, originalBeforeEdit)
+        dictionarySuggestion = DictionaryLearner.detectCorrection(
+            original: originalBeforeEdit,
+            edited: trimmed,
+            knownTerms: knownTerms
+        )
     }
 }

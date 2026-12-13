@@ -109,6 +109,10 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var startedAt: Date?
     /// Live streaming partial transcript mirrored from the host while recording.
     @Published public private(set) var liveTranscript = ""
+    /// Suggested dictionary term detected when the user edits freshly inserted text.
+    @Published public private(set) var dictionarySuggestion: DictionarySuggestion?
+    /// Brief confirmation showing the term just added to the dictionary.
+    @Published public private(set) var learnedDictionaryTerm: String?
 
     public var isRecording: Bool { stage != nil }
 
@@ -162,6 +166,9 @@ public final class KeyboardModel: ObservableObject {
     private var polling: Task<Void, Never>?
     var insertionVerifyDelay: Duration = .milliseconds(120)
     private var verifyInsertionTask: Task<Void, Never>?
+    var learnedNoticeDuration: Duration = .milliseconds(2500)
+    private var learnedNoticeTask: Task<Void, Never>?
+    private var localTrackedInsertion: TrackedInsertion?
     /// Between appear and disappear: a notification that comes later
     /// types nothing.
     private var onScreen = false
@@ -203,6 +210,7 @@ public final class KeyboardModel: ObservableObject {
     deinit {
         polling?.cancel()
         verifyInsertionTask?.cancel()
+        learnedNoticeTask?.cancel()
     }
 
     /// The keyboard is on screen: follows the app's state, re-attaches to any
@@ -252,6 +260,7 @@ public final class KeyboardModel: ObservableObject {
             awaitingStop = nil
         }
         refresh(checkLanguage: true)
+        checkForDictionaryCorrection()
         guard let channel, observation == nil else { return }
         observation = channel.observe(.state) { [weak self] in
             Task { @MainActor in self?.follow() }
@@ -349,6 +358,7 @@ public final class KeyboardModel: ObservableObject {
             guard let id = send(.start) else { return }
             insertion = nil
             recoveryText = nil
+            clearDictionaryLearningState(clearTracked: true)
             saved = nil
             cancelled = nil
             recordingDocumentID = input.documentIdentifier
@@ -525,6 +535,7 @@ public final class KeyboardModel: ObservableObject {
     private func startInKeyboardCapture(using backend: InKeyboardVoiceBackend) -> Bool {
         insertion = nil
         recoveryText = nil
+        clearDictionaryLearningState(clearTracked: true)
         saved = nil
         cancelled = nil
         note = ""
@@ -606,6 +617,85 @@ public final class KeyboardModel: ObservableObject {
         if let insertion, Field(input) != insertion.after {
             self.insertion = nil
         }
+        checkForDictionaryCorrection()
+    }
+
+    /// Saves the currently suggested edit-to-dictionary correction and queues it
+    /// to the container app so the very next dictation uses the learned term.
+    public func acceptDictionarySuggestion() {
+        guard let suggestion = dictionarySuggestion else { return }
+        channel?.appendLearnedTerm(suggestion)
+        dictionarySuggestion = nil
+        clearTrackedInsertion()
+        learnedNoticeTask?.cancel()
+        learnedDictionaryTerm = suggestion.term
+        let duration = learnedNoticeDuration
+        learnedNoticeTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard let self, !Task.isCancelled else { return }
+            if self.learnedDictionaryTerm == suggestion.term {
+                self.learnedDictionaryTerm = nil
+            }
+        }
+    }
+
+    /// Dismisses the current dictionary suggestion without adding it.
+    public func dismissDictionarySuggestion() {
+        dictionarySuggestion = nil
+        clearTrackedInsertion()
+    }
+
+    /// Inspects the current text field against the most recent tracked insertion
+    /// to detect focused user corrections (including edits made in another keyboard).
+    public func checkForDictionaryCorrection(now: Date = Date()) {
+        guard stage == nil, !inKeyboardProcessing, input.isReadyForInput else { return }
+        guard let tracked = channel?.trackedInsertion() ?? localTrackedInsertion else { return }
+        if now.timeIntervalSince(tracked.insertedAt) > 300 {
+            clearTrackedInsertion()
+            if dictionarySuggestion != nil { dictionarySuggestion = nil }
+            return
+        }
+        let currentDocID = input.documentIdentifier?.uuidString
+        let suggestion = DictionaryLearner.detectCorrectionInField(
+            tracked: tracked,
+            beforeCaret: input.documentContextBeforeInput,
+            afterCaret: input.documentContextAfterInput,
+            currentDocumentID: currentDocID,
+            now: now,
+            knownTerms: channel?.knownTerms() ?? []
+        )
+        if let suggestion {
+            if dictionarySuggestion != suggestion {
+                learnedNoticeTask?.cancel()
+                learnedDictionaryTerm = nil
+                dictionarySuggestion = suggestion
+            }
+        }
+    }
+
+    private func recordTrackedInsertion(text: String, beforeInsertion: String?, documentID: UUID?) {
+        let tracked = TrackedInsertion(
+            text: text,
+            prefixAnchor: DictionaryLearner.makePrefixAnchor(from: beforeInsertion),
+            documentID: documentID?.uuidString
+        )
+        localTrackedInsertion = tracked
+        channel?.saveTrackedInsertion(tracked)
+        dictionarySuggestion = nil
+    }
+
+    private func clearTrackedInsertion() {
+        localTrackedInsertion = nil
+        channel?.clearTrackedInsertion()
+    }
+
+    private func clearDictionaryLearningState(clearTracked: Bool) {
+        dictionarySuggestion = nil
+        learnedNoticeTask?.cancel()
+        learnedDictionaryTerm = nil
+        if clearTracked {
+            clearTrackedInsertion()
+        }
     }
 
     /// Rechecks the caret because the host may not report a change.
@@ -613,6 +703,7 @@ public final class KeyboardModel: ObservableObject {
     public func undo() {
         guard let insertion else { return }
         self.insertion = nil
+        clearDictionaryLearningState(clearTracked: true)
         let field = Field(input)
         guard field.id == insertion.after.id, Self.answerAtCaret(readBack: field.before, answer: insertion.text),
               field.selected?.isEmpty != false else { return }
@@ -627,6 +718,7 @@ public final class KeyboardModel: ObservableObject {
         let post = Field(input)
         if post.id == now.id, Self.answerAtCaret(readBack: post.before, answer: text), post.selected?.isEmpty != false {
             insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: post)
+            recordTrackedInsertion(text: text, beforeInsertion: now.before, documentID: now.id)
             return
         }
         insertion = nil
@@ -643,6 +735,7 @@ public final class KeyboardModel: ObservableObject {
             let settled = Field(self.input)
             if settled.id == now.id, Self.answerAtCaret(readBack: settled.before, answer: text), settled.selected?.isEmpty != false {
                 self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: settled)
+                self.recordTrackedInsertion(text: text, beforeInsertion: now.before, documentID: now.id)
                 return
             }
             if settled == now, self.onScreen, self.input.isReadyForInput {
@@ -650,6 +743,7 @@ public final class KeyboardModel: ObservableObject {
                 let retried = Field(self.input)
                 if retried.id == now.id, Self.answerAtCaret(readBack: retried.before, answer: text), retried.selected?.isEmpty != false {
                     self.insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: retried)
+                    self.recordTrackedInsertion(text: text, beforeInsertion: now.before, documentID: now.id)
                     return
                 }
                 if retried == now {

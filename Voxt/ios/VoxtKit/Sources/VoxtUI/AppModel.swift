@@ -32,6 +32,9 @@ public final class AppModel: ObservableObject {
                     dictation?.end()
                 }
             }
+            if settings.dictionary != oldValue.dictionary {
+                syncKnownDictionaryTerms()
+            }
             syncExperimentalKeyboardMicConfig()
             scheduleSave()
         }
@@ -125,6 +128,11 @@ public final class AppModel: ObservableObject {
         keyboard.onHistoryChange = session.onHistoryChange
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
+        dictation?.onLearnedTerms = { [weak self] items in
+            self?.ingestLearnedTerms(items)
+        }
+        ingestPendingLearnedTerms()
+        syncKnownDictionaryTerms()
         syncExperimentalKeyboardMicConfig()
     }
 
@@ -150,6 +158,8 @@ public final class AppModel: ObservableObject {
     /// The app came to the screen: refreshes system keyboard detection and turns
     /// the keyboard's session on when opted into Ready when Voxt opens.
     public func readyKeyboard() async {
+        ingestPendingLearnedTerms()
+        syncKnownDictionaryTerms()
         refreshKeyboardInstallation()
         guard settings.keyboard.ready else { return }
         await dictation?.activate()
@@ -411,6 +421,65 @@ public final class AppModel: ObservableObject {
 
     var preset: Preset? { presets.first { $0.id == settings.languageModel.preset } }
     var speechPreset: SpeechPreset? { speechPresets.first { $0.id == settings.speech.preset } }
+
+    /// Snapshot of currently configured dictionary terms for duplicate-aware edit detection.
+    public var knownDictionaryTerms: [KnownDictionaryTerm] {
+        settings.dictionary.terms.map { KnownDictionaryTerm(term: $0.term, aliases: $0.aliases) }
+    }
+
+    /// Saves a user-confirmed edit-to-dictionary suggestion into `settings.dictionary.terms`,
+    /// merging new aliases onto an existing term (case-insensitively) or appending a new entry.
+    public func learnDictionarySuggestion(_ suggestion: DictionarySuggestion) {
+        let term = suggestion.term.trimmingCharacters(in: .whitespacesAndNewlines)
+        let alias = suggestion.alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return }
+
+        var updated = settings
+        if !updated.dictionary.enabled {
+            updated.dictionary.enabled = true
+        }
+        let includeAlias = !alias.isEmpty && alias.caseInsensitiveCompare(term) != .orderedSame
+        if let idx = updated.dictionary.terms.firstIndex(where: { $0.term.caseInsensitiveCompare(term) == .orderedSame }) {
+            updated.dictionary.terms[idx].term = term
+            if includeAlias,
+               !updated.dictionary.terms[idx].aliases.contains(where: { $0.caseInsensitiveCompare(alias) == .orderedSame }) {
+                updated.dictionary.terms[idx].aliases.append(alias)
+            }
+        } else {
+            updated.dictionary.terms.append(Term(term: term, aliases: includeAlias ? [alias] : []))
+        }
+        settings = updated
+        saveNow()
+        syncKnownDictionaryTerms()
+    }
+
+    /// Updates the current Voice screen result after inline user editing and keeps the
+    /// matching newest history entry in sync.
+    public func applyEditedSessionResult(_ edited: String, previous: String) {
+        let trimmed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != previous else { return }
+        session.updateResult(trimmed)
+        if var latest = history.first, latest.result == previous {
+            latest.result = trimmed
+            history = (try? historyStore.replace(latest)) ?? historyStore.entries()
+        }
+    }
+
+    /// Drains any dictionary suggestions queued by the keyboard extension while the app was inactive.
+    public func ingestPendingLearnedTerms() {
+        guard let items = channel?.drainLearnedTerms(), !items.isEmpty else { return }
+        ingestLearnedTerms(items)
+    }
+
+    private func ingestLearnedTerms(_ items: [DictionarySuggestion]) {
+        for item in items {
+            learnDictionarySuggestion(item)
+        }
+    }
+
+    private func syncKnownDictionaryTerms() {
+        channel?.setKnownTerms(knownDictionaryTerms)
+    }
 
     /// Syncs the non-secret Developer Option snapshot for optional experimental
     /// in-keyboard capture. API keys stay strictly in shared Keychain.

@@ -118,6 +118,13 @@ public final class VoiceSession: ObservableObject {
     public var microphoneBusy: (@MainActor () -> Bool)?
     /// Called on the main actor after a new entry is written to the history store.
     public var onHistoryChange: (() -> Void)?
+
+    /// Replaces the displayed result after inline user editing (e.g. fixing a term spelling).
+    public func updateResult(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != result else { return }
+        result = trimmed
+    }
     private let env: SessionEnvironment
     private var work: Task<Void, Never>?
     private var take: UUID?

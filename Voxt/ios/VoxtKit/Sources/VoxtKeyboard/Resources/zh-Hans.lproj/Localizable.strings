@@ -28,3 +28,6 @@
 "Discard?" = "放弃？";
 "Wake Voxt" = "唤醒 Voxt";
 "Tap anywhere here to wake Voxt" = "点按此处唤醒 Voxt 说话";
+"Add to Dictionary" = "加入词典";
+"Added \"%@\" to Dictionary" = "已加入词典：%@";
+"Dismiss" = "知道了";

@@ -230,3 +230,7 @@
 "Share last denoised audio (WAV)" = "Share last denoised audio (WAV)";
 "Last audio A/B snapshot" = "Last audio A/B snapshot";
 "Stored only in temporary memory on this iPhone and erased automatically when you clear logs or disable audio diagnostics." = "Stored only in temporary memory on this iPhone and erased automatically when you clear logs or disable audio diagnostics.";
+"Edit" = "Edit";
+"Edit transcript" = "Edit transcript";
+"Add to Dictionary" = "Add to Dictionary";
+"Added \"%@\" to Dictionary" = "Added \"%@\" to Dictionary";

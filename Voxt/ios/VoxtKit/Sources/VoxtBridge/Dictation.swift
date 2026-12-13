@@ -241,6 +241,9 @@ public final class DictationChannel: @unchecked Sendable {
     private let experimentalMicURL: URL
     private let diagEnabledURL: URL
     private let keyboardDiagURL: URL
+    private let trackedInsertionURL: URL
+    private let learnedTermsURL: URL
+    private let knownTermsURL: URL
 
     public init(directory: URL, name: String) {
         self.directory = directory
@@ -252,6 +255,9 @@ public final class DictationChannel: @unchecked Sendable {
         experimentalMicURL = directory.appendingPathComponent("experimental_mic.json")
         diagEnabledURL = directory.appendingPathComponent("diag_enabled.json")
         keyboardDiagURL = directory.appendingPathComponent("keyboard_diag.json")
+        trackedInsertionURL = directory.appendingPathComponent("tracked_insertion.json")
+        learnedTermsURL = directory.appendingPathComponent("learned_terms.json")
+        knownTermsURL = directory.appendingPathComponent("known_terms.json")
     }
 
     private struct ResultAck: Codable {
@@ -370,6 +376,63 @@ public final class DictationChannel: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try? FileManager.default.removeItem(at: keyboardDiagURL)
+    }
+
+    // MARK: - Edit-to-Dictionary Learning
+
+    /// Persists the most recent keyboard insertion so edits made after switching
+    /// away to another keyboard and back can still be detected safely.
+    public func saveTrackedInsertion(_ tracked: TrackedInsertion) {
+        try? write(tracked, to: trackedInsertionURL)
+    }
+
+    /// Reads the most recent keyboard insertion snapshot, if any.
+    public func trackedInsertion() -> TrackedInsertion? {
+        read(TrackedInsertion.self, from: trackedInsertionURL)
+    }
+
+    /// Clears the tracked keyboard insertion snapshot once learned, undone, or dismissed.
+    public func clearTrackedInsertion() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: trackedInsertionURL)
+    }
+
+    /// Queues a dictionary correction accepted from the keyboard extension and
+    /// signals the container app so it persists immediately for the next dictation.
+    public func appendLearnedTerm(_ suggestion: DictionarySuggestion) {
+        var pending = read([DictionarySuggestion].self, from: learnedTermsURL) ?? []
+        if !pending.contains(suggestion) {
+            pending.append(suggestion)
+            if pending.count > 64 {
+                pending.removeFirst(pending.count - 64)
+            }
+            try? write(pending, to: learnedTermsURL)
+        }
+        post(.command)
+    }
+
+    /// Atomically reads and clears all pending dictionary corrections queued by the keyboard.
+    public func drainLearnedTerms() -> [DictionarySuggestion] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: learnedTermsURL),
+              let items = try? decoder.decode([DictionarySuggestion].self, from: data) else {
+            return []
+        }
+        try? FileManager.default.removeItem(at: learnedTermsURL)
+        return items
+    }
+
+    /// Syncs the app's current dictionary terms/aliases so the keyboard never
+    /// suggests adding an entry that is already known.
+    public func setKnownTerms(_ terms: [KnownDictionaryTerm]) {
+        try? write(terms, to: knownTermsURL)
+    }
+
+    /// Reads the app's known dictionary terms/aliases.
+    public func knownTerms() -> [KnownDictionaryTerm] {
+        read([KnownDictionaryTerm].self, from: knownTermsURL) ?? []
     }
 
     /// Calls handler, on the main queue, whenever the other side posts

@@ -230,3 +230,7 @@
 "Share last denoised audio (WAV)" = "导出上次降噪提亮后音频 (WAV)";
 "Last audio A/B snapshot" = "最近一次音频对比快照";
 "Stored only in temporary memory on this iPhone and erased automatically when you clear logs or disable audio diagnostics." = "仅保存在本机临时目录，清空日志或关闭「包含录音诊断」时会自动彻底删除。";
+"Edit" = "编辑";
+"Edit transcript" = "编辑转录内容";
+"Add to Dictionary" = "加入词典";
+"Added \"%@\" to Dictionary" = "已加入词典：%@";
