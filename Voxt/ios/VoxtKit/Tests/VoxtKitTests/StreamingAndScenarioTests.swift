@@ -94,7 +94,8 @@ struct StreamingAndScenarioTests {
 
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
-        try await Task.sleep(for: .milliseconds(90))
+        let streamed = await Self.waitUntil { streamSession.appendedSamples > 0 }
+        #expect(streamed)
         session.stop()
 
         let settled = await Self.waitUntil { session.state == .done || Self.isFailed(session.state) }

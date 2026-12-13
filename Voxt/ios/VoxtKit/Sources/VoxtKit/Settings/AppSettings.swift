@@ -120,6 +120,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var liveStreamingEnabled = true
         /// Pre-runs LLM cleanup on speech pauses and at Stop to hide latency.
         public var speculativeHeadStartEnabled = true
+        /// Experimental isolated in-keyboard WebKit audio capture (default OFF;
+        /// falls back automatically to container-app Route A whenever unavailable).
+        public var experimentalInKeyboardMic = false
     }
 
     public static let currentVersion = 2

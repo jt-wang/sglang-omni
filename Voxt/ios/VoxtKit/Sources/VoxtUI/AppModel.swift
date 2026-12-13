@@ -31,6 +31,7 @@ public final class AppModel: ObservableObject {
                     dictation?.end()
                 }
             }
+            syncExperimentalKeyboardMicConfig()
             scheduleSave()
         }
     }
@@ -122,6 +123,7 @@ public final class AppModel: ObservableObject {
         keyboard.onHistoryChange = session.onHistoryChange
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
+        syncExperimentalKeyboardMicConfig()
     }
 
     /// The app on this device: the Go core, the Keychain, the microphone
@@ -273,6 +275,7 @@ public final class AppModel: ObservableObject {
             languages = list.sorted { $0.displayName(chinese: chinese) < $1.displayName(chinese: chinese) }
             languagesByCode = Dictionary(list.map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
         }
+        syncExperimentalKeyboardMicConfig()
     }
 
     func reloadHistory() {
@@ -385,6 +388,50 @@ public final class AppModel: ObservableObject {
 
     var preset: Preset? { presets.first { $0.id == settings.languageModel.preset } }
     var speechPreset: SpeechPreset? { speechPresets.first { $0.id == settings.speech.preset } }
+
+    /// Syncs the non-secret Developer Option snapshot for optional experimental
+    /// in-keyboard capture. API keys stay strictly in shared Keychain.
+    func syncExperimentalKeyboardMicConfig() {
+        guard let channel else { return }
+        let sp = speechPreset
+        let lp = preset
+        let resolvedSpeechEndpoint = settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (sp?.endpoint ?? (settings.speech.preset == "openai" ? "https://api.openai.com/v1/audio/transcriptions" : ""))
+            : settings.speech.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSpeechModel = settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (sp?.defaultModel ?? (settings.speech.preset == "openai" ? "whisper-1" : ""))
+            : settings.speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedLLMBase = settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (lp?.baseURL ?? (settings.languageModel.preset == "openai" ? "https://api.openai.com/v1" : ""))
+            : settings.languageModel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedLLMModel = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (lp?.defaultModel ?? "")
+            : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speechLang: String? = settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
+        let cfg = ExperimentalKeyboardMicConfig(
+            enabled: settings.developer.experimentalInKeyboardMic,
+            speechEngine: settings.speech.engine.rawValue,
+            speechPreset: settings.speech.preset,
+            speechEndpoint: resolvedSpeechEndpoint,
+            speechModel: resolvedSpeechModel,
+            speechKeyAccount: KeyAccount.speech(settings.speech.preset),
+            speechKeyOptional: sp?.keyOptional ?? false,
+            speechLanguage: speechLang,
+            llmPreset: settings.languageModel.preset,
+            llmBaseURL: resolvedLLMBase,
+            llmModel: resolvedLLMModel,
+            llmKeyAccount: KeyAccount.languageModel(settings.languageModel.preset),
+            llmKeyOptional: lp?.keyOptional ?? false,
+            transcribeCleanup: settings.transcribe.cleanup,
+            transcribeStructure: settings.transcribe.structure,
+            transcribePrompt: settings.transcribe.prompt,
+            translateCleanup: settings.translate.cleanup,
+            translateTargetLanguage: settings.translate.targetLanguage,
+            translatePrompt: settings.translate.prompt,
+            mainLanguage: settings.mainLanguage()
+        )
+        try? channel.setExperimentalMicConfig(cfg)
+    }
 
     /// Short display label for the currently selected language model service.
     var llmDisplayName: String {

@@ -223,3 +223,6 @@
 "Copied diagnostic logs will contain your custom prompt rules. Only turn this on when debugging formatting behavior." = "Copied diagnostic logs will contain your custom prompt rules. Only turn this on when debugging formatting behavior.";
 "Allows attaching recent recordings when troubleshooting speech recognition issues. Turn off when finished." = "Allows attaching recent recordings when troubleshooting speech recognition issues. Turn off when finished.";
 "Could not start the Voxt keyboard session. Check Microphone access in Settings." = "Could not start the Voxt keyboard session. Check Microphone access in Settings.";
+"In-keyboard mic (experimental)" = "In-keyboard mic (experimental)";
+"Experimental" = "Experimental";
+"Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable." = "Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable.";

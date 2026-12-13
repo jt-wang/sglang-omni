@@ -1,0 +1,184 @@
+import Foundation
+import Testing
+import VoxtBridge
+@testable import VoxtKeyboard
+@testable import VoxtKit
+
+@MainActor
+private final class FakeInKeyboardBackend: InKeyboardVoiceBackend {
+    var isAvailable = false
+    var startReturnValue = true
+    var startCount = 0
+    var finishCount = 0
+    var cancelCount = 0
+    var teardownCount = 0
+    var lastFeature: DictationFeature?
+    var levelHandler: (@MainActor (Float) -> Void)?
+    var failureHandler: (@MainActor (String) -> Void)?
+    var completeHandler: (@MainActor (Result<String, Error>) -> Void)?
+
+    func start(
+        onLevel: @escaping @MainActor (Float) -> Void,
+        onFailure: @escaping @MainActor (String) -> Void
+    ) -> Bool {
+        startCount += 1
+        guard startReturnValue else { return false }
+        levelHandler = onLevel
+        failureHandler = onFailure
+        return true
+    }
+
+    func finish(
+        feature: DictationFeature,
+        onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+    ) {
+        finishCount += 1
+        lastFeature = feature
+        completeHandler = onComplete
+    }
+
+    func cancel() {
+        cancelCount += 1
+        levelHandler = nil
+        failureHandler = nil
+        completeHandler = nil
+    }
+
+    func teardown() {
+        teardownCount += 1
+    }
+}
+
+@MainActor
+@Suite("Experimental In-Keyboard Mic Seam & Auto-Fallback")
+struct InKeyboardFallbackTests {
+    @Test func developerToggleDefaultsOffAndResetRestoresOff() {
+        var settings = AppSettings()
+        #expect(settings.developer.experimentalInKeyboardMic == false)
+        settings.developer.enabled = true
+        settings.developer.experimentalInKeyboardMic = true
+        settings.resetDeveloperDefaults()
+        #expect(settings.developer.enabled == true)
+        #expect(settings.developer.experimentalInKeyboardMic == false)
+    }
+
+    @Test func standaloneSupportMatrixOnlyEnablesRemoteHTTPServicesWhenToggleIsOn() {
+        let off = ExperimentalKeyboardMicConfig(
+            enabled: false,
+            speechEngine: "remote",
+            speechPreset: "openai",
+            speechEndpoint: "https://api.openai.com/v1/audio/transcriptions"
+        )
+        #expect(!off.supportsStandaloneCapture)
+
+        let onDevice = ExperimentalKeyboardMicConfig(
+            enabled: true,
+            speechEngine: "onDevice",
+            speechPreset: "openai",
+            speechEndpoint: "https://api.openai.com/v1/audio/transcriptions"
+        )
+        #expect(!onDevice.supportsStandaloneCapture)
+
+        let doubao = ExperimentalKeyboardMicConfig(
+            enabled: true,
+            speechEngine: "remote",
+            speechPreset: "doubao",
+            speechEndpoint: "https://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
+        )
+        #expect(!doubao.supportsStandaloneCapture)
+
+        let openai = ExperimentalKeyboardMicConfig(
+            enabled: true,
+            speechEngine: "remote",
+            speechPreset: "openai",
+            speechEndpoint: "https://api.openai.com/v1/audio/transcriptions"
+        )
+        #expect(openai.supportsStandaloneCapture)
+    }
+
+    @Test func unavailableBackendStaysPureRouteAAndCallsTeardown() {
+        let channel = DictationChannel(directory: scratchDirectory(), name: "test.ikb.off.\(UUID().uuidString)")
+        let input = FakeInput()
+        var opened: [URL] = []
+        let backend = FakeInKeyboardBackend()
+        backend.isAvailable = false
+
+        let model = KeyboardModel(channel: channel, input: input, openApp: { opened.append($0) }, inKeyboardBackend: backend)
+        #expect(model.status == .off)
+        #expect(backend.teardownCount >= 1)
+
+        model.press()
+        #expect(backend.startCount == 0)
+        #expect(opened == [DictationChannel.startURL])
+    }
+
+    @Test func availableBackendRecordsTranscriptionsWithoutOpeningHostApp() {
+        let channel = DictationChannel(directory: scratchDirectory(), name: "test.ikb.on.\(UUID().uuidString)")
+        let input = FakeInput()
+        var opened: [URL] = []
+        let backend = FakeInKeyboardBackend()
+        backend.isAvailable = true
+
+        let model = KeyboardModel(channel: channel, input: input, openApp: { opened.append($0) }, inKeyboardBackend: backend)
+        model.appear()
+        #expect(model.status == .ready)
+
+        model.press()
+        #expect(backend.startCount == 1)
+        #expect(opened.isEmpty)
+        backend.levelHandler?(0.45)
+        #expect(model.status == .recording(0.45))
+
+        model.release()
+        model.finish()
+        #expect(backend.finishCount == 1 && backend.lastFeature == .transcribe)
+        #expect(model.status == .processing(translating: false))
+
+        backend.completeHandler?(.success("Direct from keyboard."))
+        #expect(input.typed == ["Direct from keyboard."])
+        #expect(model.status == .ready && model.canUndo)
+        #expect(opened.isEmpty)
+    }
+
+    @Test func syncAndAsyncCaptureFailuresAutomaticallyFallBackToRouteA() {
+        // 1) Synchronous start refusal -> immediately opens Voxt (Route A).
+        let ch1 = DictationChannel(directory: scratchDirectory(), name: "test.ikb.syncfail.\(UUID().uuidString)")
+        var opened1: [URL] = []
+        let b1 = FakeInKeyboardBackend()
+        b1.isAvailable = true
+        b1.startReturnValue = false
+        let m1 = KeyboardModel(channel: ch1, input: FakeInput(), openApp: { opened1.append($0) }, inKeyboardBackend: b1)
+        m1.appear()
+        m1.press()
+        #expect(b1.startCount == 1)
+        #expect(opened1 == [DictationChannel.startURL])
+        #expect(!m1.isRecording)
+
+        // 2) Asynchronous WebKit failure after start -> cleans up and opens Voxt (Route A).
+        let ch2 = DictationChannel(directory: scratchDirectory(), name: "test.ikb.asyncfail.\(UUID().uuidString)")
+        var opened2: [URL] = []
+        let b2 = FakeInKeyboardBackend()
+        b2.isAvailable = true
+        let m2 = KeyboardModel(channel: ch2, input: FakeInput(), openApp: { opened2.append($0) }, inKeyboardBackend: b2)
+        m2.appear()
+        m2.press()
+        #expect(m2.isRecording)
+        b2.failureHandler?("getUserMedia blocked")
+        #expect(!m2.isRecording)
+        #expect(m2.status == .off)
+        #expect(opened2 == [DictationChannel.startURL])
+    }
+
+    @Test func keyboardDisappearCancelsInKeyboardCaptureCleanly() {
+        let ch = DictationChannel(directory: scratchDirectory(), name: "test.ikb.dismiss.\(UUID().uuidString)")
+        let b = FakeInKeyboardBackend()
+        b.isAvailable = true
+        let m = KeyboardModel(channel: ch, input: FakeInput(), openApp: { _ in }, inKeyboardBackend: b)
+        m.appear()
+        m.press()
+        #expect(m.isRecording)
+        m.disappear()
+        #expect(b.cancelCount == 1)
+        #expect(!m.isRecording)
+    }
+}

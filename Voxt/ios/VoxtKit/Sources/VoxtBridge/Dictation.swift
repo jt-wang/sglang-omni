@@ -101,6 +101,89 @@ public struct DictationState: Codable, Equatable, Sendable {
     }
 }
 
+/// Non-secret runtime snapshot synced from the app to the keyboard extension
+/// only when the Developer Option "Experimental in-keyboard mic (WebKit)" is
+/// enabled. API keys stay strictly in the shared Keychain and are never written here.
+public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var speechEngine: String
+    public var speechPreset: String
+    public var speechEndpoint: String
+    public var speechModel: String
+    public var speechKeyAccount: String
+    public var speechKeyOptional: Bool
+    public var speechLanguage: String?
+    public var llmPreset: String
+    public var llmBaseURL: String
+    public var llmModel: String
+    public var llmKeyAccount: String
+    public var llmKeyOptional: Bool
+    public var transcribeCleanup: Bool
+    public var transcribeStructure: Bool
+    public var transcribePrompt: String
+    public var translateCleanup: Bool
+    public var translateTargetLanguage: String
+    public var translatePrompt: String
+    public var mainLanguage: String
+
+    public init(
+        enabled: Bool = false,
+        speechEngine: String = "onDevice",
+        speechPreset: String = "openai",
+        speechEndpoint: String = "",
+        speechModel: String = "",
+        speechKeyAccount: String = "asr.remote",
+        speechKeyOptional: Bool = false,
+        speechLanguage: String? = nil,
+        llmPreset: String = "openai",
+        llmBaseURL: String = "",
+        llmModel: String = "",
+        llmKeyAccount: String = "llm.openai",
+        llmKeyOptional: Bool = false,
+        transcribeCleanup: Bool = true,
+        transcribeStructure: Bool = true,
+        transcribePrompt: String = "",
+        translateCleanup: Bool = true,
+        translateTargetLanguage: String = "en",
+        translatePrompt: String = "",
+        mainLanguage: String = "en"
+    ) {
+        self.enabled = enabled
+        self.speechEngine = speechEngine
+        self.speechPreset = speechPreset
+        self.speechEndpoint = speechEndpoint
+        self.speechModel = speechModel
+        self.speechKeyAccount = speechKeyAccount
+        self.speechKeyOptional = speechKeyOptional
+        self.speechLanguage = speechLanguage
+        self.llmPreset = llmPreset
+        self.llmBaseURL = llmBaseURL
+        self.llmModel = llmModel
+        self.llmKeyAccount = llmKeyAccount
+        self.llmKeyOptional = llmKeyOptional
+        self.transcribeCleanup = transcribeCleanup
+        self.transcribeStructure = transcribeStructure
+        self.transcribePrompt = transcribePrompt
+        self.translateCleanup = translateCleanup
+        self.translateTargetLanguage = translateTargetLanguage
+        self.translatePrompt = translatePrompt
+        self.mainLanguage = mainLanguage
+    }
+
+    /// True only when the toggle is ON and a remote HTTP OpenAI-compatible
+    /// transcription endpoint is configured (Apple on-device Speech and
+    /// WebSocket-only presets automatically fall back to the container app).
+    public var supportsStandaloneCapture: Bool {
+        guard enabled, speechEngine == "remote" else { return false }
+        let lowerPreset = speechPreset.lowercased()
+        if lowerPreset == "doubao" || lowerPreset == "aliyun" || lowerPreset == "gemini" {
+            return false
+        }
+        let trimmed = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://")
+    }
+}
+
 /// The files and notifications between the keyboard and the app.
 public final class DictationChannel: @unchecked Sendable {
     public enum Signal: String, Sendable {
@@ -149,6 +232,7 @@ public final class DictationChannel: @unchecked Sendable {
     private let stateURL: URL
     private let ackURL: URL
     private let languageURL: URL
+    private let experimentalMicURL: URL
 
     public init(directory: URL, name: String) {
         self.directory = directory
@@ -157,6 +241,7 @@ public final class DictationChannel: @unchecked Sendable {
         stateURL = directory.appendingPathComponent("state.json")
         ackURL = directory.appendingPathComponent("ack.json")
         languageURL = directory.appendingPathComponent("language.json")
+        experimentalMicURL = directory.appendingPathComponent("experimental_mic.json")
     }
 
     private struct ResultAck: Codable {
@@ -209,6 +294,18 @@ public final class DictationChannel: @unchecked Sendable {
     /// Reads the app's UI language preference, or "" when unset.
     public func language() -> String {
         read(LanguagePreference.self, from: languageURL)?.language ?? ""
+    }
+
+    /// Stores the non-secret Developer Option config for optional experimental
+    /// in-keyboard capture. Default is disabled (nil / enabled == false).
+    public func setExperimentalMicConfig(_ config: ExperimentalKeyboardMicConfig) throws {
+        try write(config, to: experimentalMicURL)
+        post(.state)
+    }
+
+    /// Reads the optional experimental in-keyboard capture config (nil when unset).
+    public func experimentalMicConfig() -> ExperimentalKeyboardMicConfig? {
+        read(ExperimentalKeyboardMicConfig.self, from: experimentalMicURL)
     }
 
     /// Calls handler, on the main queue, whenever the other side posts

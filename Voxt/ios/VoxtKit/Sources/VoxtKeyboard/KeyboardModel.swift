@@ -141,6 +141,11 @@ public final class KeyboardModel: ObservableObject {
     private let channel: DictationChannel?
     private let input: TextInput
     private let openApp: (URL) -> Void
+    /// Optional decoupled in-keyboard capture backend (default nil = 100% Route A).
+    private let inKeyboardBackend: InKeyboardVoiceBackend?
+    /// True while the current recording/processing is handled by `inKeyboardBackend`.
+    private var usingInKeyboardBackend = false
+    private var inKeyboardProcessing = false
     /// How often the keyboard reads the state when no notification comes
     /// (the app's heartbeat running out, a missed notification).
     var poll: Duration = .seconds(1)
@@ -167,10 +172,16 @@ public final class KeyboardModel: ObservableObject {
     private var lastPhase: DictationState.Phase?
     private var lastLanguageCheck = Date.distantPast
 
-    public init(channel: DictationChannel?, input: TextInput, openApp: @escaping (URL) -> Void) {
+    public init(
+        channel: DictationChannel?,
+        input: TextInput,
+        openApp: @escaping (URL) -> Void,
+        inKeyboardBackend: InKeyboardVoiceBackend? = nil
+    ) {
         self.channel = channel
         self.input = input
         self.openApp = openApp
+        self.inKeyboardBackend = inKeyboardBackend
         // A keyboard recreated after an extension reload does not blindly auto-type
         // into an unknown field, but surfaces any fresh unacknowledged answer for
         // 1-tap Insert/Copy so dictated text is never silently lost.
@@ -265,6 +276,18 @@ public final class KeyboardModel: ObservableObject {
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
         insertion = nil
+        if usingInKeyboardBackend {
+            // An extension-hosted capture cannot survive keyboard teardown; stop cleanly
+            // so the microphone hardware releases immediately.
+            inKeyboardBackend?.cancel()
+            usingInKeyboardBackend = false
+            inKeyboardProcessing = false
+            stage = nil
+            liveTranscript = ""
+            startedAt = nil
+            levels = []
+            return
+        }
         if stage == .choosing {
             // Finger lifted or keyboard closed while choosing: keep listening in host.
             stage = .listening
@@ -280,7 +303,25 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         guard stage == nil else { return }
-        guard let state = channel.state(), state.isAlive(at: Date()) else {
+        if inKeyboardProcessing {
+            inKeyboardBackend?.cancel()
+            usingInKeyboardBackend = false
+            inKeyboardProcessing = false
+            refresh()
+            return
+        }
+        // Prefer experimental in-keyboard capture ONLY when explicitly enabled & available
+        // AND no container-app recording/processing is already active; otherwise Route A.
+        let hostState = channel.state()
+        let hostAlive = hostState?.isAlive(at: Date()) == true
+        let hostBusy = hostAlive && (hostState?.phase == .recording || hostState?.phase == .processing)
+        if !hostBusy, let backend = inKeyboardBackend, backend.isAvailable {
+            if startInKeyboardCapture(using: backend) {
+                return
+            }
+            // Start refused: fall through immediately to Route A below.
+        }
+        guard let state = hostState, hostAlive else {
             openApp(DictationChannel.startURL)
             return
         }
@@ -343,6 +384,32 @@ public final class KeyboardModel: ObservableObject {
         guard stage != nil else { return }
         stage = nil
         liveTranscript = ""
+        if usingInKeyboardBackend, let backend = inKeyboardBackend {
+            inKeyboardProcessing = true
+            let selected = choice
+            show(.processing(translating: selected == .translate))
+            backend.finish(feature: selected) { [weak self] outcome in
+                guard let self, self.usingInKeyboardBackend else { return }
+                self.usingInKeyboardBackend = false
+                self.inKeyboardProcessing = false
+                switch outcome {
+                case .success(let text):
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        self.show(.failed("No speech was heard."))
+                    } else if self.onScreen && self.input.isReadyForInput {
+                        self.insert(trimmed, at: Field(self.input))
+                        self.show(.ready)
+                    } else {
+                        self.recoveryText = trimmed
+                        self.show(.ready)
+                    }
+                case .failure(let error):
+                    self.show(.failed(error.localizedDescription))
+                }
+            }
+            return
+        }
         show(.processing(translating: choice == .translate))
         awaitingStop = send(.stop, feature: choice)
     }
@@ -353,6 +420,13 @@ public final class KeyboardModel: ObservableObject {
         stage = nil
         liveTranscript = ""
         recordingDocumentID = nil
+        if usingInKeyboardBackend {
+            inKeyboardBackend?.cancel()
+            usingInKeyboardBackend = false
+            inKeyboardProcessing = false
+            refresh()
+            return
+        }
         cancelled = send(.cancel, feature: choice).map { ($0, Date()) }
         show(.ready)
     }
@@ -397,6 +471,14 @@ public final class KeyboardModel: ObservableObject {
     /// Cancels an in-flight stop or processing request without ever starting a
     /// new recording or opening the app if processing already finished.
     public func cancelProcessing() {
+        if usingInKeyboardBackend || inKeyboardProcessing {
+            inKeyboardBackend?.cancel()
+            usingInKeyboardBackend = false
+            inKeyboardProcessing = false
+            stage = nil
+            refresh()
+            return
+        }
         if awaitingStop != nil {
             awaitingStop = nil
             send(.cancel)
@@ -421,11 +503,66 @@ public final class KeyboardModel: ObservableObject {
             show(.needsFullAccess)
             return
         }
+        if let backend = inKeyboardBackend, backend.isAvailable {
+            refresh()
+            return
+        }
         if let state = channel.state(), state.isAlive(at: Date()) {
             refresh()
             return
         }
         openApp(DictationChannel.startURL)
+    }
+
+    /// Starts an experimental in-keyboard recording session with automatic fallback to Route A.
+    private func startInKeyboardCapture(using backend: InKeyboardVoiceBackend) -> Bool {
+        insertion = nil
+        recoveryText = nil
+        saved = nil
+        cancelled = nil
+        note = ""
+        liveTranscript = ""
+        levels = []
+        startedAt = Date()
+        recordingDocumentID = input.documentIdentifier
+        choice = preferredChoice
+        stage = .choosing
+        usingInKeyboardBackend = true
+        inKeyboardProcessing = false
+        show(.recording(0))
+
+        let startedOK = backend.start(
+            onLevel: { [weak self] level in
+                guard let self, self.usingInKeyboardBackend, self.stage != nil else { return }
+                if self.levels.count >= Self.levelCount {
+                    self.levels.removeFirst(self.levels.count - Self.levelCount + 1)
+                }
+                self.levels.append(level)
+                self.show(.recording(level))
+            },
+            onFailure: { [weak self] reason in
+                guard let self, self.usingInKeyboardBackend else { return }
+                self.usingInKeyboardBackend = false
+                self.inKeyboardProcessing = false
+                self.stage = nil
+                self.liveTranscript = ""
+                self.note = reason
+                // Automatic fallback to Route A: if the container app is alive, start
+                // normal recording; otherwise open Voxt to activate Route A cleanly.
+                if let state = self.channel?.state(), state.isAlive(at: Date()) {
+                    self.refresh()
+                } else {
+                    self.show(.off)
+                    self.openApp(DictationChannel.startURL)
+                }
+            }
+        )
+        if !startedOK {
+            usingInKeyboardBackend = false
+            stage = nil
+            return false
+        }
+        return true
     }
 
     public func type(_ text: String) {
@@ -545,6 +682,12 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         let now = Date()
+        if usingInKeyboardBackend {
+            return
+        }
+        if let backend = inKeyboardBackend, !backend.isAvailable {
+            backend.teardown()
+        }
         let state = channel.state()
         let phase = state?.phase
         let phaseChanged = phase != lastPhase
@@ -558,7 +701,7 @@ public final class KeyboardModel: ObservableObject {
         }
         guard let state else {
             if saved != nil { saved = nil }
-            show(.off)
+            show(inKeyboardBackend?.isAvailable == true ? .ready : .off)
             return
         }
         if state.resultID < lastTyped {
@@ -585,6 +728,10 @@ public final class KeyboardModel: ObservableObject {
             liveTranscript = ""
             awaitingStop = nil
             recordingDocumentID = nil
+            if inKeyboardBackend?.isAvailable == true {
+                show(.ready)
+                return
+            }
             show(state.phase == .off && !state.message.isEmpty ? .failed(state.message) : .off)
             return
         }

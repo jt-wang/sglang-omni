@@ -378,6 +378,18 @@ struct DeveloperSettings: View {
             }
 
             Section {
+                Toggle(L("In-keyboard mic (experimental)"), isOn: $model.settings.developer.experimentalInKeyboardMic)
+                    .accessibilityIdentifier("developer.experimentalInKeyboardMic")
+            } header: {
+                VoxtSectionHeader(L("Experimental"))
+                    .textCase(nil)
+            } footer: {
+                Text(L("Captures audio directly in the keyboard via an isolated WebKit bridge so the mic indicator only lights while speaking. Works standalone with OpenAI-compatible remote speech services and falls back to the Voxt app automatically if unavailable."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            Section {
                 NavigationLink {
                     FeatureSettingsView(title: L("Transcribe"), feature: $model.settings.transcribe, structure: true)
                 } label: {

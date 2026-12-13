@@ -29,7 +29,13 @@ final class KeyboardViewController: UIInputViewController {
         lastFullAccess = hasFullAccess
         let input = ProxyInput(controller: self)
         let channel = hasFullAccess ? DictationChannel.shared() : nil
-        let model = KeyboardModel(channel: channel, input: input, openApp: { [weak self] in self?.openApp($0) })
+        let backend = hasFullAccess ? KeyboardDirectPipeline(channel: channel, hostView: view) : nil
+        let model = KeyboardModel(
+            channel: channel,
+            input: input,
+            openApp: { [weak self] in self?.openApp($0) },
+            inKeyboardBackend: backend
+        )
         self.model = model
 
         let returnKey = resolvedReturnKey()
@@ -100,7 +106,13 @@ final class KeyboardViewController: UIInputViewController {
             oldModel.disappear()
             let input = ProxyInput(controller: self)
             let channel = hasFullAccess ? DictationChannel.shared() : nil
-            model = KeyboardModel(channel: channel, input: input, openApp: { [weak self] in self?.openApp($0) })
+            let backend = hasFullAccess ? KeyboardDirectPipeline(channel: channel, hostView: view) : nil
+            model = KeyboardModel(
+                channel: channel,
+                input: input,
+                openApp: { [weak self] in self?.openApp($0) },
+                inKeyboardBackend: backend
+            )
             modelReplaced = true
         }
         guard let model else { return }
