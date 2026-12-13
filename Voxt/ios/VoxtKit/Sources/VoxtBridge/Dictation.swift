@@ -126,6 +126,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     public var translatePrompt: String
     public var mainLanguage: String
     public var dictionaryTerms: [String]
+    public var dictionaryAliases: [DictionaryAliasEntry]
     public var dictionaryNotes: String
     public var liveStreamingEnabled: Bool
     public var speculativeHeadStartEnabled: Bool
@@ -161,6 +162,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         translatePrompt: String = "",
         mainLanguage: String = "en",
         dictionaryTerms: [String] = [],
+        dictionaryAliases: [DictionaryAliasEntry] = [],
         dictionaryNotes: String = "",
         liveStreamingEnabled: Bool = true,
         speculativeHeadStartEnabled: Bool = true,
@@ -193,6 +195,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         self.translatePrompt = translatePrompt
         self.mainLanguage = mainLanguage
         self.dictionaryTerms = dictionaryTerms
+        self.dictionaryAliases = dictionaryAliases
         self.dictionaryNotes = dictionaryNotes
         self.liveStreamingEnabled = liveStreamingEnabled
         self.speculativeHeadStartEnabled = speculativeHeadStartEnabled
@@ -228,6 +231,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         translatePrompt = try c.decodeIfPresent(String.self, forKey: .translatePrompt) ?? ""
         mainLanguage = try c.decodeIfPresent(String.self, forKey: .mainLanguage) ?? "en"
         dictionaryTerms = try c.decodeIfPresent([String].self, forKey: .dictionaryTerms) ?? []
+        dictionaryAliases = try c.decodeIfPresent([DictionaryAliasEntry].self, forKey: .dictionaryAliases) ?? []
         dictionaryNotes = try c.decodeIfPresent(String.self, forKey: .dictionaryNotes) ?? ""
         liveStreamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveStreamingEnabled) ?? true
         speculativeHeadStartEnabled = try c.decodeIfPresent(Bool.self, forKey: .speculativeHeadStartEnabled) ?? true
@@ -251,6 +255,16 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         }
         let trimmed = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://")
+    }
+}
+
+public struct DictionaryAliasEntry: Codable, Equatable, Sendable {
+    public var term: String
+    public var aliases: [String]
+
+    public init(term: String, aliases: [String]) {
+        self.term = term
+        self.aliases = aliases
     }
 }
 
@@ -311,6 +325,45 @@ public struct PendingAutoRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// Persisted result from an in-keyboard dictation that completed while the keyboard
+/// was dismissed, surviving keyboard extension reloads.
+public struct PendingInKeyboardResult: Codable, Equatable, Sendable {
+    public let text: String
+    public let documentID: String?
+    public let createdAt: Date
+
+    public init(text: String, documentID: String?, createdAt: Date = Date()) {
+        self.text = text
+        self.documentID = documentID
+        self.createdAt = createdAt
+    }
+}
+
+/// Persisted metadata for an in-keyboard recording interrupted by keyboard dismiss,
+/// allowing reopening the keyboard within the TTL to auto-resume seamlessly with the
+/// pre-dismiss audio stitched in front.
+public struct InterruptedInKeyboardRecording: Codable, Equatable, Sendable {
+    public let feature: DictationFeature
+    public let documentID: String?
+    public let startedAt: Date
+    public let interruptedAt: Date
+    public let liveTranscript: String
+
+    public init(
+        feature: DictationFeature,
+        documentID: String?,
+        startedAt: Date,
+        interruptedAt: Date = Date(),
+        liveTranscript: String = ""
+    ) {
+        self.feature = feature
+        self.documentID = documentID
+        self.startedAt = startedAt
+        self.interruptedAt = interruptedAt
+        self.liveTranscript = liveTranscript
+    }
+}
+
 /// The files and notifications between the keyboard and the app.
 public final class DictationChannel: @unchecked Sendable {
     public enum Signal: String, Sendable {
@@ -321,6 +374,8 @@ public final class DictationChannel: @unchecked Sendable {
     /// The app's link that turns the keyboard's session on (the keyboard
     /// opens it when no session is alive).
     public static let startURL = URL(string: "voxt://dictation")!
+    /// The keyboard's link that opens the main Voxt app directly.
+    public static let appURL = URL(string: "voxt://open")!
     /// The keyboard's link that opens History.
     public static let historyURL = URL(string: "voxt://history")!
 
@@ -369,6 +424,9 @@ public final class DictationChannel: @unchecked Sendable {
     private let pendingAutoRecordURL: URL
     private let pendingHistoryURL: URL
     private let pendingHistoryAudioDir: URL
+    private let pendingInKeyboardResultURL: URL
+    private let interruptedInKeyboardURL: URL
+    private let interruptedInKeyboardAudioURL: URL
 
     public init(directory: URL, name: String) {
         self.directory = directory
@@ -387,6 +445,9 @@ public final class DictationChannel: @unchecked Sendable {
         pendingAutoRecordURL = directory.appendingPathComponent("pending_auto_record.json")
         pendingHistoryURL = directory.appendingPathComponent("pending_history.json")
         pendingHistoryAudioDir = directory.appendingPathComponent("pending_history_audio", isDirectory: true)
+        pendingInKeyboardResultURL = directory.appendingPathComponent("pending_in_keyboard_result.json")
+        interruptedInKeyboardURL = directory.appendingPathComponent("interrupted_in_keyboard.json")
+        interruptedInKeyboardAudioURL = directory.appendingPathComponent("interrupted_in_keyboard.pcm")
     }
 
     private struct ResultAck: Codable {
@@ -635,6 +696,90 @@ public final class DictationChannel: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try? FileManager.default.removeItem(at: pendingAutoRecordURL)
+    }
+
+    // MARK: - In-Keyboard Dismiss / Reload Continuity
+
+    /// Persists an in-keyboard result that completed while dismissed so it survives
+    /// keyboard extension process termination and auto-inserts/recovers on reopen.
+    public func savePendingInKeyboardResult(_ result: PendingInKeyboardResult) {
+        try? write(result, to: pendingInKeyboardResultURL)
+    }
+
+    /// Consumes a fresh persisted in-keyboard result if within `maxAge`.
+    public func consumePendingInKeyboardResult(maxAge: TimeInterval = 300, now: Date = Date()) -> PendingInKeyboardResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: pendingInKeyboardResultURL),
+              let pending = try? decoder.decode(PendingInKeyboardResult.self, from: data) else {
+            return nil
+        }
+        try? FileManager.default.removeItem(at: pendingInKeyboardResultURL)
+        guard now.timeIntervalSince(pending.createdAt) <= maxAge else {
+            return nil
+        }
+        return pending
+    }
+
+    /// Clears any persisted pending in-keyboard result.
+    public func clearPendingInKeyboardResult() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: pendingInKeyboardResultURL)
+    }
+
+    /// Persists an in-keyboard recording interrupted by keyboard dismiss along with
+    /// the 16 kHz mono PCM16 audio already captured, so reopening the keyboard
+    /// automatically resumes recording seamlessly.
+    public func saveInterruptedInKeyboardRecording(_ recording: InterruptedInKeyboardRecording, pcm16: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !directoryCreated {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            directoryCreated = true
+        }
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        let options: Data.WritingOptions = .atomic
+        #endif
+        if !pcm16.isEmpty {
+            try? pcm16.write(to: interruptedInKeyboardAudioURL, options: options)
+        } else {
+            try? FileManager.default.removeItem(at: interruptedInKeyboardAudioURL)
+        }
+        if let data = try? encoder.encode(recording) {
+            try? data.write(to: interruptedInKeyboardURL, options: options)
+        }
+    }
+
+    /// Consumes an interrupted in-keyboard recording (and its captured PCM16 prefix)
+    /// if the user returns to the keyboard within `maxAge`.
+    public func consumeInterruptedInKeyboardRecording(
+        maxAge: TimeInterval = 60,
+        now: Date = Date()
+    ) -> (recording: InterruptedInKeyboardRecording, pcm16: Data)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: interruptedInKeyboardURL),
+              let recording = try? decoder.decode(InterruptedInKeyboardRecording.self, from: data) else {
+            return nil
+        }
+        let pcm = (try? Data(contentsOf: interruptedInKeyboardAudioURL)) ?? Data()
+        try? FileManager.default.removeItem(at: interruptedInKeyboardURL)
+        try? FileManager.default.removeItem(at: interruptedInKeyboardAudioURL)
+        guard now.timeIntervalSince(recording.interruptedAt) <= maxAge else {
+            return nil
+        }
+        return (recording: recording, pcm16: pcm)
+    }
+
+    /// Clears any interrupted in-keyboard recording state.
+    public func clearInterruptedInKeyboardRecording() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: interruptedInKeyboardURL)
+        try? FileManager.default.removeItem(at: interruptedInKeyboardAudioURL)
     }
 
     // MARK: - In-Keyboard History Sync

@@ -73,18 +73,18 @@ public struct KeyboardView: View {
     public var body: some View {
         VStack(spacing: 0) {
             topBar
-                .frame(height: 38)
-                .padding(.top, 8)
-                .padding(.horizontal, 10)
+                .frame(height: 42)
+                .padding(.top, 10)
+                .padding(.horizontal, 12)
             Spacer(minLength: 4)
             centerStage
                 .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: stageKey)
             Spacer(minLength: 4)
             dock
-                .padding(.horizontal, 8)
-                .padding(.bottom, VoxtSpacing.sp2)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
         }
-        .frame(maxWidth: 540, maxHeight: .infinity)
+        .frame(maxWidth: 600, maxHeight: .infinity)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.voxtTheme, theme)
         .tint(theme.colors.ink.color)
@@ -162,8 +162,8 @@ public struct KeyboardView: View {
 
                 default:
                     let active = model.stage == .choosing ? model.choice : model.preferredChoice
-                    // Centered mode pill with Delete (⌫) anchored in the top-right corner
-                    // (~150 pt vertically away from bottom-right Send/Return, matching native iOS ergonomics).
+                    // Balanced 3-zone top rail: Open Voxt (top-left), Mode Switcher (center),
+                    // and wide Delete ⌫ pill (top-right, ~150 pt away from bottom-right Return/Send).
                     ZStack {
                         VoxtSegmentedControl(
                             options: [
@@ -184,10 +184,23 @@ public struct KeyboardView: View {
 
                         if model.stage == nil {
                             HStack {
+                                VoxtDockKey(
+                                    style: .standard,
+                                    width: 48,
+                                    height: 40,
+                                    isCapsule: true,
+                                    accessibilityLabel: K("Open Voxt"),
+                                    action: model.openMainApp
+                                ) {
+                                    Image(systemName: "arrow.up.forward.app")
+                                        .font(.system(size: 16.5, weight: .medium))
+                                }
+
                                 Spacer()
+
                                 VoxtRepeatingDockKey(
-                                    width: 38,
-                                    height: 36,
+                                    width: 56,
+                                    height: 40,
                                     isCapsule: true,
                                     accessibilityLabel: K("Delete"),
                                     action: model.deleteBackward
@@ -196,7 +209,6 @@ public struct KeyboardView: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 14)
                 }
             }
         }
@@ -285,7 +297,7 @@ public struct KeyboardView: View {
             // Subtle breathing halo gently invites the thumb without visual noise.
             Circle()
                 .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
-                .frame(width: 90, height: 90)
+                .frame(width: 96, height: 96)
                 .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : (inviteBreath && !reduceMotion ? 1.07 : 0.99))
                 .opacity(activeChoosing ? 0.9 : (inviteBreath && !reduceMotion ? 0.35 : 0.72))
                 .animation(
@@ -296,9 +308,9 @@ public struct KeyboardView: View {
                 )
 
             Image(systemName: "mic.fill")
-                .font(.system(size: 26, weight: .semibold))
+                .font(.system(size: 27, weight: .semibold))
                 .foregroundStyle(theme.colors.onInk.color)
-                .frame(width: 78, height: 78)
+                .frame(width: 82, height: 82)
                 .background(Circle().fill(theme.colors.ink.color))
                 .shadow(
                     color: .black.opacity(touching ? (theme.isDark ? 0.24 : 0.12) : (theme.isDark ? 0.42 : 0.16)),
@@ -312,7 +324,7 @@ public struct KeyboardView: View {
         }
         .scaleEffect(touching && !reduceMotion ? 0.93 : 1.0)
         .animation(VoxtMotion.resolved(.spring(response: 0.22, dampingFraction: 0.72), reduceMotion: reduceMotion), value: touching)
-        .frame(width: 106, height: 106)
+        .frame(width: 108, height: 104)
         .contentShape(Circle())
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -484,29 +496,29 @@ public struct KeyboardView: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 14) {
                         listeningCancelButton
-                        listeningCapsule(width: 184)
+                        listeningCapsule(width: 212)
                         Color.clear
-                            .frame(width: 46, height: 46)
+                            .frame(width: 48, height: 48)
                             .accessibilityHidden(true)
                     }
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         listeningCancelButton
-                        listeningCapsule(width: 172)
+                        listeningCapsule(width: 196)
                     }
                 }
             }
 
             if !model.liveTranscript.isEmpty {
                 Text(model.liveTranscript)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(theme.colors.textPrimary.color)
                     .lineLimit(1)
                     .truncationMode(.head)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 12)
                     .frame(minHeight: 26)
             } else {
                 Text(K("Tap to finish"))
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(theme.colors.textSecondary.color)
                     .frame(minHeight: 26)
             }
@@ -518,7 +530,7 @@ public struct KeyboardView: View {
         VoxtCancelConfirmButton(
             cancelAccessibilityLabel: K("Cancel"),
             confirmTitle: K("Discard?"),
-            height: 46
+            height: 48
         ) {
             model.cancel()
         }
@@ -529,7 +541,7 @@ public struct KeyboardView: View {
         VoxtVoiceCaptureCapsule(
             mode: .recording(levels: model.levels, level: level),
             width: width,
-            height: 50,
+            height: 54,
             accessibilityLabel: K("Finish")
         ) {
             VoxtHaptics.mediumImpact()
@@ -541,22 +553,22 @@ public struct KeyboardView: View {
         VStack(spacing: 8) {
             VoxtGlassContainer(spacing: 16) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 16) {
+                    HStack(spacing: 14) {
                         processingCancelButton
-                        processingCapsule(translating: translating, width: 172)
+                        processingCapsule(translating: translating, width: 196)
                         Color.clear
                             .frame(width: 48, height: 48)
                             .accessibilityHidden(true)
                     }
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         processingCancelButton
-                        processingCapsule(translating: translating, width: 164)
+                        processingCapsule(translating: translating, width: 184)
                     }
                 }
             }
 
             Text(K("Tap to cancel"))
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(theme.colors.textSecondary.color)
                 .frame(minHeight: 26)
         }
@@ -580,7 +592,7 @@ public struct KeyboardView: View {
         VoxtVoiceCaptureCapsule(
             mode: .processing(label: translating ? K("Translating…") : K("Transcribing…")),
             width: width,
-            height: 50,
+            height: 54,
             accessibilityLabel: K("Tap to cancel")
         ) {
             VoxtHaptics.lightImpact()
@@ -670,33 +682,35 @@ public struct KeyboardView: View {
         return base
     }
 
-    // MARK: - Minimalist Corner Utility Dock (Globe on Left, Return/Send on Right; Delete is Top-Right)
+    // MARK: - Spacious Corner Utility Dock (Globe Bottom-Left, Labeled Return/Send Bottom-Right; Open Voxt Top-Left, Delete Top-Right)
 
     private var dock: some View {
         let returnLabel = returnKeyTitle ?? K("Return")
-        let keySize: CGFloat = 38
-        let returnWidth: CGFloat = returnKeyProminent ? 54 : 46
-        return VoxtGlassContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        let keyHeight: CGFloat = 44
+        let globeWidth: CGFloat = 54
+        let hasExplicitReturnLabel = !(returnKeyTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let returnWidth: CGFloat = hasExplicitReturnLabel ? 92 : 74
+        return VoxtGlassContainer(spacing: 12) {
+            HStack(spacing: 12) {
                 if showsNextKeyboard {
                     #if os(iOS)
                     if let makeNextKeyboardButton {
                         NativeNextKeyboardKey(
                             accessibilityLabel: K("Next keyboard"),
-                            diameter: keySize,
+                            height: keyHeight,
                             makeButton: makeNextKeyboardButton
                         )
-                        .frame(width: keySize, height: keySize)
+                        .frame(width: globeWidth, height: keyHeight)
                     } else {
-                        VoxtDockKey(style: .standard, width: keySize, height: keySize, isCapsule: true, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
+                        VoxtDockKey(style: .standard, width: globeWidth, height: keyHeight, isCapsule: true, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
                             Image(systemName: "globe")
-                                .font(.system(size: 15.5, weight: .medium))
+                                .font(.system(size: 17, weight: .medium))
                         }
                     }
                     #else
-                    VoxtDockKey(style: .standard, width: keySize, height: keySize, isCapsule: true, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
+                    VoxtDockKey(style: .standard, width: globeWidth, height: keyHeight, isCapsule: true, accessibilityLabel: K("Next keyboard"), action: nextKeyboard) {
                         Image(systemName: "globe")
-                            .font(.system(size: 15.5, weight: .medium))
+                            .font(.system(size: 17, weight: .medium))
                     }
                     #endif
                 }
@@ -706,18 +720,28 @@ public struct KeyboardView: View {
                 VoxtDockKey(
                     style: returnKeyProminent ? .ink : .standard,
                     width: returnWidth,
-                    height: keySize,
+                    height: keyHeight,
                     isCapsule: true,
                     accessibilityLabel: returnLabel,
                     action: { model.type("\n") }
                 ) {
-                    Image(systemName: returnKeyProminent ? "arrow.up" : "return")
-                        .font(.system(size: 15.5, weight: returnKeyProminent ? .bold : .medium))
+                    if let title = returnKeyTitle, !title.isEmpty {
+                        HStack(spacing: 5) {
+                            Text(title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .lineLimit(1)
+                                .fixedSize()
+                            Image(systemName: returnKeyProminent ? "arrow.up" : "return")
+                                .font(.system(size: 13.5, weight: .bold))
+                        }
+                    } else {
+                        Image(systemName: "return")
+                            .font(.system(size: 17, weight: .medium))
+                    }
                 }
             }
-            .padding(.horizontal, 6)
         }
-        .frame(height: keySize)
+        .frame(height: keyHeight)
     }
 
     private var level: Float {
@@ -746,7 +770,7 @@ public struct KeyboardView: View {
 /// so long-pressing the globe key opens the native iOS keyboard switcher.
 private struct NativeNextKeyboardKey: UIViewRepresentable {
     let accessibilityLabel: String
-    let diameter: CGFloat
+    let height: CGFloat
     let makeButton: () -> UIButton
     @Environment(\.voxtTheme) private var theme
 
@@ -775,11 +799,11 @@ private struct NativeNextKeyboardKey: UIViewRepresentable {
     }
 
     private func applyStyle(to button: UIButton) {
-        let config = UIImage.SymbolConfiguration(pointSize: 15.5, weight: .medium)
+        let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
         button.setImage(UIImage(systemName: "globe", withConfiguration: config), for: .normal)
         button.tintColor = UIColor(theme.colors.textPrimary.color)
         button.backgroundColor = UIColor(theme.colors.keySurface.color)
-        button.layer.cornerRadius = diameter / 2
+        button.layer.cornerRadius = height / 2
         button.layer.cornerCurve = .continuous
         button.layer.borderWidth = VoxtBorder.hairline
         button.layer.borderColor = UIColor(theme.colors.chromeHairline.color).cgColor

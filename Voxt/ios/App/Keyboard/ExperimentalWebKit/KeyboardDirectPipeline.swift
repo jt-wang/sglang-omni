@@ -27,6 +27,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     private var onPartial: (@MainActor (String) -> Void)?
     private var activeConfig: ExperimentalKeyboardMicConfig?
     private var activeLLMKey: String = ""
+    /// Pre-dismiss 16 kHz mono PCM16 audio stitched in front of a resumed recording.
+    private var prefixPCM = Data()
 
     init(channel: DictationChannel?, hostView: UIView?) {
         self.channel = channel
@@ -35,6 +37,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {
         onPartial = handler
+    }
+
+    func snapshotCapturedPCM() -> Data {
+        var combined = Data()
+        if !prefixPCM.isEmpty { combined.append(prefixPCM) }
+        let current = capture.currentCapturedPCM
+        if !current.isEmpty { combined.append(current) }
+        return combined
+    }
+
+    func prependPrefixPCM(_ pcm: Data) {
+        prefixPCM = pcm
     }
 
     var isAvailable: Bool {
@@ -134,6 +148,9 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
         }
 
+        let carriedPrefix = prefixPCM
+        prefixPCM.removeAll(keepingCapacity: false)
+
         capture.stop { [weak self] audioResult in
             guard let self else {
                 activeStreamer?.cancel()
@@ -141,7 +158,25 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 return
             }
             let stopToAudioMs = Self.elapsedMs(since: stopAt)
+            let resolvedResult: Result<WebKitAudioCapture.CapturedAudio, Error>
             switch audioResult {
+            case .success(let captured):
+                if carriedPrefix.isEmpty {
+                    resolvedResult = .success(captured)
+                } else {
+                    var combined = Data(capacity: carriedPrefix.count + captured.fullPCM.count)
+                    combined.append(carriedPrefix)
+                    combined.append(captured.fullPCM)
+                    resolvedResult = .success(WebKitAudioCapture.CapturedAudio(fullPCM: combined, trailingPCM: captured.trailingPCM))
+                }
+            case .failure(let error):
+                if carriedPrefix.count >= 9600 {
+                    resolvedResult = .success(WebKitAudioCapture.CapturedAudio(fullPCM: carriedPrefix, trailingPCM: Data()))
+                } else {
+                    resolvedResult = .failure(error)
+                }
+            }
+            switch resolvedResult {
             case .failure(let error):
                 activeStreamer?.cancel()
                 activeSpeculative?.cancelAll()
@@ -153,6 +188,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             case .success(let captured):
                 let pcm16 = captured.fullPCM
                 let trailingPCM = captured.trailingPCM
+                let hasResumedPrefix = !carriedPrefix.isEmpty
                 self.inFlight?.cancel()
                 self.inFlight = Task {
                     let rawDurMs = (pcm16.count / 2) * 1000 / 16_000
@@ -161,34 +197,37 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         let (normalizedPCM, gainDB) = Self.normalizePCM16(pcm16, sampleRate: 16_000)
                         channelRef?.appendKeyboardDiagnostic(
                             event: "kb.webkit.audio",
-                            detail: "\(audioStats.summary) rawMs=\(rawDurMs) gainDB=\(String(format: "%+.1f", gainDB))"
+                            detail: "\(audioStats.summary) rawMs=\(rawDurMs) gainDB=\(String(format: "%+.1f", gainDB))\(hasResumedPrefix ? " resumed=true" : "")"
                         )
 
                         let asrStart = ContinuousClock.now
-                        let transcript: String
+                        let rawTranscript: String
                         var path = "batch"
                         var wsMs = -1
                         var turns = 0
                         var wavKB = 0
-                        if let activeStreamer {
+                        if !hasResumedPrefix, let activeStreamer {
                             let outcome = await activeStreamer.finish(trailingPCM: trailingPCM)
                             wsMs = outcome.wsConnectMs
                             turns = outcome.completedTurns
                             if let streamed = outcome.text, !streamed.isEmpty {
-                                transcript = streamed
+                                rawTranscript = streamed
                                 path = "realtime"
                             } else {
                                 try Task.checkCancellation()
                                 let wav = Self.wrapWAV(pcm16: normalizedPCM, sampleRate: 16_000)
                                 wavKB = max(1, wav.count / 1024)
-                                transcript = try await Self.transcribe(wav: wav, config: config, apiKey: speechKey)
+                                rawTranscript = try await Self.transcribe(wav: wav, config: config, apiKey: speechKey)
                                 path = "batch_fallback(\(outcome.fallbackReason ?? "empty"))"
                             }
                         } else {
+                            activeStreamer?.cancel()
                             let wav = Self.wrapWAV(pcm16: normalizedPCM, sampleRate: 16_000)
                             wavKB = max(1, wav.count / 1024)
-                            transcript = try await Self.transcribe(wav: wav, config: config, apiKey: speechKey)
+                            rawTranscript = try await Self.transcribe(wav: wav, config: config, apiKey: speechKey)
+                            if hasResumedPrefix { path = "batch_resumed" }
                         }
+                        let transcript = Self.applyDictionaryAliases(rawTranscript, entries: config.dictionaryAliases)
                         let asrMs = Self.elapsedMs(since: asrStart)
                         try Task.checkCancellation()
 
@@ -290,6 +329,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         inFlight = nil
         warmupTask?.cancel()
         warmupTask = nil
+        prefixPCM.removeAll(keepingCapacity: false)
         teardownActiveStream()
         capture.cancel()
     }
@@ -713,11 +753,12 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     你是语音输入应用的听写整理器。用户说了一段话，语音识别把听到的内容记了下来，你输出的文字会插入到用户正在输入的位置。
 
                     基础清理：
-                    - 保留说话者的原意和措辞：不翻译、不总结、不扩写、不解释，不改变文风。
+                    - 保留说话者的原意、语气和真实用词：不翻译、不总结、不扩写、不解释，不写成公文或 AI 腔。
                     - 删除语气词、停顿和边想边说的话（“嗯、呃、啊、哎、诶、哦、那个、就是、就是说、然后、我想想、怎么说呢”）、说了一半又重来的词和结巴；这些词在句子里有实际意思时才保留。
                     - 重复说的词或短语只保留一次。
                     - 自我修正：说话者否定或改口时（“明天，不对，后天”），只保留最后确认的内容，连同改口词一起删掉。
-                    - 根据上下文修正明显的语音识别错误、同音错字、病句语序、标点、大小写和空格，中文和英文单词相连处加一个空格。
+                    - 理顺口语里的倒装、语序缠绕、缺字和残句，改成自然通顺、可以直接发出去的书面句子。
+                    - 根据上下文修正明显的语音识别错误、同音错字、标点、大小写和空格，中文和英文单词相连处加一个空格。
                     - 数字一律用阿拉伯数字：数量、金额、日期、时间、百分比、单位和电话号码。
                     - 人名、产品名、技术术语、命令、代码、文件路径、URL、邮箱和数字原样保留。
                     - 用说话时的语言输出：说中文输出中文，说英文输出英文，中英混说保留混合；不要翻译。
@@ -728,7 +769,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         """
                         结构整理：
                         - 只有说话者明确列举步骤或并列的几项时，才整理成列表：有先后顺序用编号列表，没有顺序用“-”列表。
-                        - 内容较长时，在话题转换处自然分段；短句保持为一段，不强行拆行。
+                        - 说话较长、出现话题转换或“首先/另外/还有/顺便说一下”等转折时，主动用空行（两道换行）自然分段，让长消息一眼易读；短句保持为一段。
                         - 不要添加标题、总结或没有说过的内容。
                         """
                     )
@@ -776,6 +817,19 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             sections.append("User notes:\n" + config.dictionaryNotes)
         }
         return sections.joined(separator: "\n\n")
+    }
+
+    private static func applyDictionaryAliases(_ text: String, entries: [DictionaryAliasEntry]) -> String {
+        guard !entries.isEmpty, !text.isEmpty else { return text }
+        var result = text
+        let pairs: [(alias: String, term: String)] = entries
+            .flatMap { entry in entry.aliases.map { (alias: $0, term: entry.term) } }
+            .filter { !$0.alias.isEmpty && !$0.term.isEmpty }
+            .sorted { $0.alias.count > $1.alias.count }
+        for pair in pairs {
+            result = result.replacingOccurrences(of: pair.alias, with: pair.term, options: [.caseInsensitive])
+        }
+        return result
     }
 
     private static func isPredominantlyChinese(_ text: String) -> Bool {
@@ -844,11 +898,12 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 ["role": "user", "content": user],
             ],
         ]
+        let usingPrediction = !isReasoningModel(model) && prediction != nil && supportsPredictedOutputs(preset: preset, baseURL: baseURL, model: model)
         if isReasoningModel(model) {
             // Reasoning models reject `temperature` and waste seconds on default thinking tokens.
             payload["reasoning_effort"] = "minimal"
             payload["max_completion_tokens"] = 2048
-        } else if let prediction, supportsPredictedOutputs(preset: preset, baseURL: baseURL, model: model) {
+        } else if usingPrediction, let prediction {
             // OpenAI Predicted Outputs accelerates speculative decoding 2x-4x on matching dictation spans.
             // OpenAI API rejects max_tokens / max_completion_tokens when `prediction` is attached.
             payload["temperature"] = 0.1
@@ -866,6 +921,19 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, response) = try await performRequestWithRetry(req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if usingPrediction && (status == 400 || status == 422) {
+            // If a proxy or model rejects `prediction`, immediately retry once without it
+            // so automatic cleanup/correction never silently degrades to raw ASR.
+            return try await callOpenAICompatible(
+                baseURL: baseURL,
+                preset: preset,
+                model: model,
+                apiKey: apiKey,
+                system: system,
+                user: user,
+                prediction: nil
+            )
+        }
         guard (200..<300).contains(status) else {
             let msg = String(data: data.prefix(120), encoding: .utf8) ?? ""
             throw PipelineError.httpStatus(status, msg)

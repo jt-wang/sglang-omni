@@ -38,8 +38,18 @@ public protocol InKeyboardVoiceBackend: AnyObject {
 
     /// Optional live transcript updates while capturing in-keyboard.
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?)
+
+    /// Synchronously returns any 16 kHz mono PCM16 audio buffered so far during an
+    /// active capture (used to preserve audio seamlessly across keyboard dismiss/resume).
+    func snapshotCapturedPCM() -> Data
+
+    /// Prepends previously captured 16 kHz mono PCM16 audio onto the next recording
+    /// so resuming after a brief keyboard dismiss loses zero speech.
+    func prependPrefixPCM(_ pcm: Data)
 }
 
 public extension InKeyboardVoiceBackend {
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {}
+    func snapshotCapturedPCM() -> Data { Data() }
+    func prependPrefixPCM(_ pcm: Data) {}
 }

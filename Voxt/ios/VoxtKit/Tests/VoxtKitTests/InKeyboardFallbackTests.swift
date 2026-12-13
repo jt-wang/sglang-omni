@@ -16,6 +16,11 @@ private final class FakeInKeyboardBackend: InKeyboardVoiceBackend {
     var levelHandler: (@MainActor (Float) -> Void)?
     var failureHandler: (@MainActor (String) -> Void)?
     var completeHandler: (@MainActor (Result<String, Error>) -> Void)?
+    var capturedPCM = Data()
+    var prependedPCM = Data()
+
+    func snapshotCapturedPCM() -> Data { capturedPCM }
+    func prependPrefixPCM(_ pcm: Data) { prependedPCM = pcm }
 
     func start(
         onLevel: @escaping @MainActor (Float) -> Void,
@@ -254,5 +259,103 @@ struct InKeyboardFallbackTests {
         // Subsequent 1s refresh polls must NOT erase the failure message back to .ready.
         m.refresh()
         #expect(m.status == .failed("Network lost"))
+    }
+
+    @Test func keyboardDismissWhileRecordingAutoResumesWithStitchedPCMOnReopen() {
+        let ch = DictationChannel(directory: scratchDirectory(), name: "test.ikb.autoresume.\(UUID().uuidString)")
+        let docID = UUID()
+        let input = FakeInput()
+        input.id = docID
+        let b1 = FakeInKeyboardBackend()
+        b1.isAvailable = true
+        b1.capturedPCM = Data(repeating: 0x2A, count: 16_000)
+
+        let m1 = KeyboardModel(channel: ch, input: input, openApp: { _ in }, inKeyboardBackend: b1)
+        m1.appear()
+        m1.select(.translate)
+        m1.press()
+        m1.release() // listening
+        #expect(m1.isRecording)
+        #expect(m1.choice == .translate)
+
+        // Dismissing keyboard while recording saves PCM prefix + session and cleanly stops WebKit.
+        m1.disappear()
+        #expect(b1.cancelCount == 1)
+        #expect(!m1.isRecording)
+
+        // Simulate a full keyboard extension reload: a brand new KeyboardModel & backend reopen.
+        let b2 = FakeInKeyboardBackend()
+        b2.isAvailable = true
+        let m2 = KeyboardModel(channel: ch, input: input, openApp: { _ in }, inKeyboardBackend: b2)
+        m2.appear()
+        #expect(m2.isRecording)
+        #expect(m2.stage == .listening)
+        #expect(m2.choice == .translate)
+        #expect(b2.startCount == 1)
+        #expect(b2.prependedPCM.count == 16_000)
+    }
+
+    @Test func keyboardDismissDuringProcessingSurvivesExtensionReload() {
+        let ch = DictationChannel(directory: scratchDirectory(), name: "test.ikb.reload.\(UUID().uuidString)")
+        let docID = UUID()
+        let input = FakeInput()
+        input.id = docID
+        let b1 = FakeInKeyboardBackend()
+        b1.isAvailable = true
+        let m1 = KeyboardModel(channel: ch, input: input, openApp: { _ in }, inKeyboardBackend: b1)
+        m1.appear()
+        m1.press()
+        m1.release()
+        m1.release() // processing
+        m1.disappear()
+        b1.completeHandler?(.success("Persisted across extension reload."))
+
+        // Brand-new KeyboardModel on same field auto-inserts immediately from App Group.
+        let b2 = FakeInKeyboardBackend()
+        b2.isAvailable = true
+        let m2 = KeyboardModel(channel: ch, input: input, openApp: { _ in }, inKeyboardBackend: b2)
+        m2.appear()
+        #expect(input.typed == ["Persisted across extension reload."])
+    }
+
+    @Test func emptyFieldAsyncInsertStillTriggersEditToDictionary() {
+        final class AsyncEmptyFieldInput: TextInput {
+            var isReadyForInput = true
+            var documentIdentifier: UUID? = UUID()
+            var documentContextBeforeInput: String? = nil
+            var documentContextAfterInput: String? = nil
+            var selectedText: String? = nil
+            var typed: [String] = []
+            func insertText(_ text: String) {
+                // Simulate Slack/WeChat host that does NOT synchronously update read-back.
+                typed.append(text)
+            }
+            func deleteBackward() {}
+        }
+
+        let ch = DictationChannel(directory: scratchDirectory(), name: "test.ikb.dict.\(UUID().uuidString)")
+        let input = AsyncEmptyFieldInput()
+        let b = FakeInKeyboardBackend()
+        b.isAvailable = true
+        let m = KeyboardModel(channel: ch, input: input, openApp: { _ in }, inKeyboardBackend: b)
+        m.appear()
+        m.press()
+        m.release()
+        m.release()
+        b.completeHandler?(.success("我现在在用 Worx 语音输入"))
+        #expect(input.typed == ["我现在在用 Worx 语音输入"])
+
+        // Host asynchronously reflects text, then user fixes "Worx" -> "Voxt".
+        input.documentContextBeforeInput = "我现在在用 Voxt 语音输入"
+        m.fieldChanged()
+        #expect(m.dictionarySuggestion?.term == "Voxt")
+    }
+
+    @Test func openMainAppShortcutOpensAppURL() {
+        let ch = DictationChannel(directory: scratchDirectory(), name: "test.ikb.openapp.\(UUID().uuidString)")
+        var opened: [URL] = []
+        let m = KeyboardModel(channel: ch, input: FakeInput(), openApp: { opened.append($0) })
+        m.openMainApp()
+        #expect(opened == [DictationChannel.appURL])
     }
 }

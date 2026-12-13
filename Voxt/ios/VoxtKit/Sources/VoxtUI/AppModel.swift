@@ -734,6 +734,10 @@ public final class AppModel: ObservableObject {
             : settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let speechLang: String? = settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
         let terms = settings.activeTerms.map(\.term)
+        let aliases = settings.activeTerms.compactMap { entry -> DictionaryAliasEntry? in
+            let cleaned = entry.aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return cleaned.isEmpty ? nil : DictionaryAliasEntry(term: entry.term, aliases: cleaned)
+        }
         let transcribeOverride = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let translateOverride = settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let existing = channel.experimentalMicConfig()
@@ -760,6 +764,7 @@ public final class AppModel: ObservableObject {
             translatePrompt: settings.translate.prompt,
             mainLanguage: settings.mainLanguage(),
             dictionaryTerms: terms,
+            dictionaryAliases: aliases,
             dictionaryNotes: settings.activeNotes ?? "",
             liveStreamingEnabled: settings.developer.liveStreamingEnabled,
             speculativeHeadStartEnabled: settings.developer.speculativeHeadStartEnabled,

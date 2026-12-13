@@ -40,6 +40,11 @@ final class WebKitAudioCapture: NSObject {
     private var onChunk: (@MainActor (Data) -> Void)?
     private var onFailure: (@MainActor (String) -> Void)?
     private var onAudio: (@MainActor (Result<CapturedAudio, Error>) -> Void)?
+    /// Native Swift mirror of every 250 ms PCM16 chunk already received from WebKit so
+    /// keyboard dismiss / WebKit suspension never loses captured audio.
+    private var accumulatedPCM = Data()
+
+    var currentCapturedPCM: Data { accumulatedPCM }
 
     private static let handlerName = "voxtAudio"
 
@@ -58,6 +63,7 @@ final class WebKitAudioCapture: NSObject {
         self.onChunk = onChunk
         self.onFailure = onFailure
         self.onAudio = nil
+        accumulatedPCM.removeAll(keepingCapacity: true)
         capturing = false
         stopWatchdog?.cancel()
         stopWatchdog = nil
@@ -85,7 +91,11 @@ final class WebKitAudioCapture: NSObject {
         stopWatchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard let self, !Task.isCancelled else { return }
-            self.finishAudio(.failure(CaptureError.timedOut))
+            if self.accumulatedPCM.count >= 9600 {
+                self.finishAudio(.success(CapturedAudio(fullPCM: self.accumulatedPCM, trailingPCM: Data())))
+            } else {
+                self.finishAudio(.failure(CaptureError.timedOut))
+            }
         }
     }
 
@@ -100,6 +110,7 @@ final class WebKitAudioCapture: NSObject {
         onChunk = nil
         onFailure = nil
         onAudio = nil
+        accumulatedPCM.removeAll(keepingCapacity: false)
         webView?.evaluateJavaScript("if (window.__voxtCancel) { window.__voxtCancel(); } 0;", completionHandler: nil)
     }
 
@@ -182,6 +193,7 @@ final class WebKitAudioCapture: NSObject {
         onChunk = nil
         onFailure = nil
         onAudio = nil
+        accumulatedPCM.removeAll(keepingCapacity: false)
         webView?.evaluateJavaScript("if (window.__voxtCancel) { window.__voxtCancel(); } 0;", completionHandler: nil)
         if let audioCB {
             audioCB(.failure(CaptureError.unavailable(reason)))
@@ -220,6 +232,7 @@ final class WebKitAudioCapture: NSObject {
                !b64.isEmpty,
                let pcm = Data(base64Encoded: b64),
                !pcm.isEmpty {
+                accumulatedPCM.append(pcm)
                 onChunk?(pcm)
             }
         case "audio":
