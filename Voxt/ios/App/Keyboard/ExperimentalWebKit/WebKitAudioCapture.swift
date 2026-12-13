@@ -302,7 +302,7 @@ final class WebKitAudioCapture: NSObject {
               channelCount: 1,
               echoCancellation: false,
               noiseSuppression: false,
-              autoGainControl: false
+              autoGainControl: true
             },
             video: false
           });

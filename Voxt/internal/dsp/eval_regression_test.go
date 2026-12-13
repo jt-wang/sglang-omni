@@ -142,6 +142,16 @@ func evalConditions() []acousticCondition {
 			},
 		},
 		{
+			name: "iphone_indoor_-44dB_14dB_SNR",
+			build: func(clean []float64, seed uint64) ([]float64, []float64, int) {
+				// Real iPhone quiet indoor room profile (measured -44 dBFS hardware floor,
+				// -30 dBFS conversational speech, ~14 dB SNR): MUST 100% bypass GTCRN.
+				sp, lead := padWithLeadTail(scaleToRMS(clean, -30.0), 0.7, 0.5)
+				noise := scaleToRMS(synthCafeNoise(len(sp), seed+19), -44.0)
+				return add(sp, noise), sp, lead
+			},
+		},
+		{
 			name: "whisper_-35dB",
 			build: func(clean []float64, seed uint64) ([]float64, []float64, int) {
 				// Quiet whispered speech (-35 dBFS) in a quiet room (-65 dBFS) with
@@ -345,6 +355,12 @@ func TestAudioFrontEndAcousticRegression(t *testing.T) {
 	clean := results["clean"]
 	if clean.bypassed != len(clips) || clean.gtcrnSISNR/n < 35.0 {
 		t.Errorf("clean must bypass GTCRN with lossless fidelity: bypass=%d/%d SI-SNR=%.2f", clean.bypassed, len(clips), clean.gtcrnSISNR/n)
+	}
+
+	indoor := results["iphone_indoor_-44dB_14dB_SNR"]
+	if indoor.bypassed != len(clips) || indoor.wetMix > 0.001 {
+		t.Errorf("real iPhone indoor room (-44 dBFS floor, 14 dB SNR) MUST 100%% bypass GTCRN, got bypass=%d/%d wet=%.2f",
+			indoor.bypassed, len(clips), indoor.wetMix/n)
 	}
 
 	whisper := results["whisper_-35dB"]

@@ -80,14 +80,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 self.inFlight = Task {
                     do {
                         let audioDetail = Self.analyzePCM16Summary(pcm16, sampleRate: 16_000)
-                        let trimmedPCM = Self.trimSilencePCM16(pcm16, sampleRate: 16_000)
+                        let (normalizedPCM, gainDB) = Self.normalizePCM16(pcm16, sampleRate: 16_000)
                         let rawDurMs = (pcm16.count / 2) * 1000 / 16_000
-                        let trimDurMs = (trimmedPCM.count / 2) * 1000 / 16_000
                         channelRef?.appendKeyboardDiagnostic(
                             event: "kb.webkit.audio",
-                            detail: "\(audioDetail) rawMs=\(rawDurMs) trimMs=\(trimDurMs)"
+                            detail: "\(audioDetail) rawMs=\(rawDurMs) gainDB=\(String(format: "%+.1f", gainDB))"
                         )
-                        let wav = Self.wrapWAV(pcm16: trimmedPCM, sampleRate: 16_000)
+                        let wav = Self.wrapWAV(pcm16: normalizedPCM, sampleRate: 16_000)
                         let wavKB = max(1, wav.count / 1024)
 
                         let asrStart = ContinuousClock.now
@@ -224,43 +223,61 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return String(format: "p10FloorDB=%.1f p90SpeechDB=%.1f estSNRDB=%.1f clipped=%d", p10, p90, snr, clipped)
     }
 
-    // MARK: - Silence Trimming & WAV Encoding
+    // MARK: - Non-Destructive Soft Gain Normalization & WAV Encoding
 
-    /// Trims leading/trailing dead silence (< -46 dBFS) while preserving a 120 ms
-    /// safety pad on both ends so whispered word starts and trailing consonants are never clipped.
-    private static func trimSilencePCM16(_ pcm16: Data, sampleRate: Int) -> Data {
+    /// Safely lifts quiet WebKit captures (e.g. -46 dBFS) toward -20 dBFS without ever
+    /// trimming/chopping speech frames or clipping peaks (hard ceiling -3 dBFS).
+    private static func normalizePCM16(_ pcm16: Data, sampleRate: Int) -> (Data, Double) {
         let totalSamples = pcm16.count / 2
-        let frameSamples = sampleRate / 50 // 20 ms
-        let padSamples = (sampleRate * 120) / 1000 // 120 ms
-        guard totalSamples > frameSamples * 12 else { return pcm16 }
-
-        let threshold: Float = 0.005 // ~ -46 dBFS
-        var firstActive = -1
-        var lastActive = -1
-
+        guard totalSamples > 0, sampleRate > 0 else { return (pcm16, 0) }
+        let frameSamples = max(sampleRate / 50, 1)
+        let frameCount = max(totalSamples / frameSamples, 1)
+        var frameDBs: [Double] = []
+        frameDBs.reserveCapacity(frameCount)
+        var maxAbs = 0.0
         pcm16.withUnsafeBytes { raw in
-            let samples = raw.bindMemory(to: Int16.self)
-            var offset = 0
-            while offset + frameSamples <= totalSamples {
-                var sumSq: Float = 0
-                for i in offset..<(offset + frameSamples) {
-                    let s = Float(Int16(littleEndian: samples[i])) / 32768.0
-                    sumSq += s * s
+            let ptr = raw.bindMemory(to: Int16.self)
+            for f in 0..<frameCount {
+                let s = f * frameSamples
+                let e = min(s + frameSamples, totalSamples)
+                var sq = 0.0
+                for i in s..<e {
+                    let v = Double(Int16(littleEndian: ptr[i])) / 32768.0
+                    sq += v * v
+                    let a = abs(v)
+                    if a > maxAbs { maxAbs = a }
                 }
-                let rms = sqrt(sumSq / Float(frameSamples))
-                if rms >= threshold {
-                    if firstActive < 0 { firstActive = offset }
-                    lastActive = offset + frameSamples
-                }
-                offset += frameSamples
+                let r = sqrt(sq / Double(max(e - s, 1)))
+                frameDBs.append(r > 0 ? max(20.0 * log10(r), -120.0) : -120.0)
             }
         }
-        guard firstActive >= 0, lastActive > firstActive else { return pcm16 }
-        let start = max(0, firstActive - padSamples)
-        let end = min(totalSamples, lastActive + padSamples)
-        // Never shrink below 0.35s.
-        guard (end - start) >= (sampleRate * 350) / 1000 else { return pcm16 }
-        return pcm16.subdata(in: (start * 2)..<(end * 2))
+        guard maxAbs > 1e-6 else { return (pcm16, 0) }
+        let sorted = frameDBs.sorted()
+        let p10 = sorted[min(max(Int((Double(sorted.count - 1) * 0.10).rounded()), 0), sorted.count - 1)]
+        let p90 = sorted[min(max(Int((Double(sorted.count - 1) * 0.90).rounded()), 0), sorted.count - 1)]
+        let peakDB = 20.0 * log10(maxAbs)
+        // Only boost quiet captures when noise floor is safe (< -40 dBFS) and speech is below -22 dBFS.
+        guard p10 < -40.0, p90 > -58.0, p90 < -22.0 else { return (pcm16, 0) }
+        let desired = -20.0 - p90
+        let floorBudget = max(0.0, -38.0 - p10)
+        let peakBudget = max(0.0, -3.0 - peakDB)
+        let gainDB = min(18.0, min(desired, min(floorBudget, peakBudget)))
+        guard gainDB >= 1.0 else { return (pcm16, 0) }
+
+        let linear = pow(10.0, gainDB / 20.0)
+        var out = Data(count: totalSamples * 2)
+        pcm16.withUnsafeBytes { rawIn in
+            out.withUnsafeMutableBytes { rawOut in
+                let src = rawIn.bindMemory(to: Int16.self)
+                let dst = rawOut.bindMemory(to: Int16.self)
+                for i in 0..<totalSamples {
+                    let scaled = (Double(Int16(littleEndian: src[i])) * linear).rounded()
+                    let clamped = max(-32768.0, min(32767.0, scaled))
+                    dst[i] = Int16(clamped).littleEndian
+                }
+            }
+        }
+        return (out, gainDB)
     }
 
     private static func wrapWAV(pcm16: Data, sampleRate: UInt32) -> Data {
@@ -321,8 +338,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 addField("language", iso.lowercased())
             }
         }
+        var promptParts: [String] = []
+        if config.speechLanguage == nil || config.speechLanguage?.isEmpty == true {
+            let mainLabel = config.mainLanguage.lowercased().hasPrefix("zh") ? "简体中文" : "English"
+            promptParts.append("Spoken languages: \(mainLabel), English.")
+        }
         if !config.dictionaryTerms.isEmpty {
-            let prompt = config.dictionaryTerms.joined(separator: ", ").prefix(600)
+            promptParts.append(config.dictionaryTerms.joined(separator: ", "))
+        }
+        if !promptParts.isEmpty {
+            let prompt = promptParts.joined(separator: " ").prefix(600)
             addField("prompt", String(prompt))
         }
         body.append(contentsOf: "--\(boundary)\r\n".utf8)

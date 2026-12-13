@@ -25,7 +25,7 @@ public enum AudioTrimmer {
     /// or if trimming would remove less than 200 ms total.
     public static func trimSilence(
         _ recording: Recording,
-        padSeconds: Double = 0.2,
+        padSeconds: Double = 0.25,
         sampleRate: Int = Recording.sampleRate
     ) -> Recording {
         let samples = recording.samples
@@ -33,7 +33,13 @@ public enum AudioTrimmer {
         guard samples.count >= frameLength * 10 else { return recording }
 
         let analysis = analyze(samples, frameLength: frameLength)
-        guard let first = analysis.firstActiveFrame, let last = analysis.lastActiveFrame else {
+        // When ambient noise/music is elevated (>= -40 dBFS, e.g. shopping mall BGM
+        // or cafe) OR speech headroom above the floor is narrow (< 20 dB, e.g. soft
+        // speech in ambient sound), do not trim so trailing syllables are never clipped.
+        guard analysis.floor < -40,
+              (analysis.peak - analysis.floor) >= 20,
+              let first = analysis.firstActiveFrame,
+              let last = analysis.lastActiveFrame else {
             return recording
         }
 
@@ -51,6 +57,7 @@ public enum AudioTrimmer {
     private struct Analysis {
         let peak: Float
         let average: Float
+        let floor: Float
         let frameDBs: [Float]
         let speechFrameCount: Int
         let firstActiveFrame: Int?
@@ -89,11 +96,11 @@ public enum AudioTrimmer {
         let peak = decibels(peakLinear)
         let average = decibels(Float(sqrt(sumSqTotal / Double(max(1, samples.count)))))
         guard !frameDBs.isEmpty else {
-            return Analysis(peak: peak, average: average, frameDBs: [], speechFrameCount: 0, firstActiveFrame: nil, lastActiveFrame: nil)
+            return Analysis(peak: peak, average: average, floor: -120, frameDBs: [], speechFrameCount: 0, firstActiveFrame: nil, lastActiveFrame: nil)
         }
         let sorted = frameDBs.sorted()
         let floor = sorted[sorted.count / 5]
-        let threshold = max(-48, min(-30, floor + 10))
+        let threshold = max(-52, min(-38, floor + 6))
 
         var speechCount = 0
         var firstActive: Int?
@@ -106,6 +113,7 @@ public enum AudioTrimmer {
         return Analysis(
             peak: peak,
             average: average,
+            floor: floor,
             frameDBs: frameDBs,
             speechFrameCount: speechCount,
             firstActiveFrame: firstActive,

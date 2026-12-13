@@ -31,7 +31,7 @@ func TestRealtimeTranscriptionStreamsPartialsAndFinishesFast(t *testing.T) {
 		defer conn.Close(websocket.StatusNormalClosure, "ok")
 
 		ctx := r.Context()
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"transcription_session.created"}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.created"}`))
 
 		for {
 			_, data, err := conn.Read(ctx)
@@ -43,7 +43,7 @@ func TestRealtimeTranscriptionStreamsPartialsAndFinishesFast(t *testing.T) {
 				continue
 			}
 			switch msg["type"] {
-			case "transcription_session.update":
+			case "session.update":
 				gotUpdate = msg
 			case "input_audio_buffer.append":
 				appendedCount++
@@ -117,7 +117,7 @@ func TestRealtimeTranscriptionStreamsPartialsAndFinishesFast(t *testing.T) {
 		}
 	}
 
-	if gotAuth != "Bearer sk-test-key" || gotBeta != "realtime=v1" || gotPath != "/v1/realtime" || gotQuery != "intent=transcription" {
+	if gotAuth != "Bearer sk-test-key" || gotBeta != "" || gotPath != "/v1/realtime" || gotQuery != "intent=transcription" {
 		t.Fatalf("unexpected handshake: auth=%q beta=%q path=%q query=%q", gotAuth, gotBeta, gotPath, gotQuery)
 	}
 	if gotUpdate == nil || !committed || appendedCount != 2 {

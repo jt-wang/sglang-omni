@@ -372,11 +372,14 @@ public final class VoiceSession: ObservableObject {
                 }
                 box.recording = nil
                 if let liveStream {
-                    if let streamed = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent) {
+                    let (streamed, streamErr) = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent)
+                    if let streamed {
                         text = streamed
                         usedPath = "stream"
                     } else if !Task.isCancelled {
-                        self.env.diagnostics.record(.asr, "asr.stream.fallback", fields: ["reason": "empty_or_error"])
+                        self.env.diagnostics.record(.asr, "asr.stream.fallback", fields: [
+                            "reason": streamErr ?? "empty_transcript",
+                        ])
                         // Seamless fallback to full saved recording so no audio is ever lost.
                         text = await self.transcribe(recording: audio, settings: snapshot)
                         usedPath = "batch_fallback"
@@ -590,6 +593,33 @@ public final class VoiceSession: ObservableObject {
         return feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
     }
 
+    /// Builds a concise language/script anchor prompt for multilingual remote ASR
+    /// (when `language` is left nil so mixed speech isn't force-translated). Prevents
+    /// remote models from hallucinating unrelated scripts (e.g. Russian/Georgian) on
+    /// short mixed-language utterances.
+    nonisolated static func speechPrompt(for settings: AppSettings, resolvedLanguage: String?) -> String? {
+        guard settings.speech.engine != .onDevice, resolvedLanguage == nil else { return nil }
+        var langs: [String] = []
+        let main = settings.mainLanguage()
+        if !main.isEmpty { langs.append(main) }
+        for other in settings.general.otherLanguages where !other.isEmpty && !langs.contains(other) {
+            langs.append(other)
+        }
+        guard !langs.isEmpty else { return nil }
+        let labels = langs.map { Self.languageScriptLabel($0) }
+        return "Spoken languages: \(labels.joined(separator: ", "))."
+    }
+
+    private nonisolated static func languageScriptLabel(_ code: String) -> String {
+        let lower = code.lowercased()
+        if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") { return "繁體中文" }
+        if lower.hasPrefix("zh") { return "简体中文" }
+        if lower.hasPrefix("en") { return "English" }
+        if lower.hasPrefix("ja") { return "日本語" }
+        if lower.hasPrefix("ko") { return "한국어" }
+        return code
+    }
+
     private func startWarmupAndLiveStream(settings snapshot: AppSettings) {
         warmupTask?.cancel()
         let provider = snapshot.languageModel.provider(keys: env.keys)
@@ -617,12 +647,13 @@ public final class VoiceSession: ObservableObject {
             speculative = SpeculativeCleaner(core: env.core)
         }
         let lang = speechLanguage(for: snapshot)
+        let prompt = Self.speechPrompt(for: snapshot, resolvedLanguage: lang)
         let terms = snapshot.activeTerms
         let interval = env.streamInterval
         streamTask = Task { [weak self] in
             guard let self else { return }
             do {
-                guard let session = try await streamingEngine.startStreaming(language: lang, terms: terms) else {
+                guard let session = try await streamingEngine.startStreaming(language: lang, terms: terms, prompt: prompt) else {
                     return
                 }
                 guard !Task.isCancelled, self.state == .recording else {
@@ -661,7 +692,7 @@ public final class VoiceSession: ObservableObject {
         _ stream: any StreamingSpeechSession,
         audio: Recording,
         sent: Int
-    ) async -> String? {
+    ) async -> (text: String?, error: String?) {
         do {
             if sent < audio.samples.count {
                 try await stream.append(audio.samples[sent...])
@@ -671,10 +702,10 @@ public final class VoiceSession: ObservableObject {
                 let dspMs = rep.processMs.map { Int($0.rounded()) }
                 env.diagnostics.record(.audio, "audio.dsp", durationMs: dspMs, fields: rep.diagnosticFields(path: "stream"))
             }
-            return text.isEmpty ? nil : text
+            return (text.isEmpty ? nil : text, text.isEmpty ? "empty_transcript" : nil)
         } catch {
             await stream.cancel()
-            return nil
+            return (nil, "\(error)")
         }
     }
 
@@ -683,10 +714,11 @@ public final class VoiceSession: ObservableObject {
         // language (or nil when "Same as this iPhone" to preserve the device locale).
         // Remote Whisper auto-detects when the user speaks other languages.
         let language = speechLanguage(for: settings)
+        let prompt = Self.speechPrompt(for: settings, resolvedLanguage: language)
         let engine = env.speech(settings, env.keys)
         let prepared = await cleanForSpeech(recording)
         do {
-            return try await engine.transcribe(SpeechInput(recording: prepared, language: language, terms: settings.activeTerms))
+            return try await engine.transcribe(SpeechInput(recording: prepared, language: language, terms: settings.activeTerms, prompt: prompt))
         } catch {
             finish(problem: Self.problem(speech: error))
             return nil

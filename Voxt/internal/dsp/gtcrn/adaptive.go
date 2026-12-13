@@ -35,13 +35,13 @@ type AdaptiveConfig struct {
 
 func DefaultAdaptiveConfig() AdaptiveConfig {
 	return AdaptiveConfig{
-		BypassFloorDB:       -45,
-		FullNoiseFloorDB:    -25,
-		BypassSNRDB:         22,
-		FullNoiseSNRDB:      8,
-		MinSNRGateFloorDB:   -48,
+		BypassFloorDB:       -41.0,
+		FullNoiseFloorDB:    -27.0,
+		BypassSNRDB:         12.0,
+		FullNoiseSNRDB:      6.5,
+		MinSNRGateFloorDB:   -47.0,
 		MaxWet:              0.50,
-		VADSidechainFloorDB: -42,
+		VADSidechainFloorDB: -40.0,
 	}
 }
 
@@ -102,11 +102,18 @@ func (c AdaptiveConfig) WetAndTrigger(floorDB, snrDB float64) (float64, string) 
 	c = c.Resolved()
 	wetFloor := c.WetForFloor(floorDB)
 	var wetSNR float64
-	if !math.IsNaN(floorDB) && !math.IsNaN(snrDB) && floorDB > c.MinSNRGateFloorDB && snrDB < c.BypassSNRDB {
+	// Use a wider SNR trigger window only when ambient floor is already elevated
+	// (> BypassFloorDB, e.g. noisy office/cafe); in quiet indoor rooms (<= BypassFloorDB,
+	// like real iPhone -44 dBFS floor / 14 dB SNR), require genuinely low SNR (< BypassSNRDB).
+	snrCeiling := c.BypassSNRDB
+	if floorDB > c.BypassFloorDB {
+		snrCeiling = max(snrCeiling, 19.0)
+	}
+	if !math.IsNaN(floorDB) && !math.IsNaN(snrDB) && floorDB > c.MinSNRGateFloorDB && snrDB < snrCeiling {
 		if snrDB <= c.FullNoiseSNRDB {
 			wetSNR = c.MaxWet
 		} else {
-			t := (c.BypassSNRDB - snrDB) / (c.BypassSNRDB - c.FullNoiseSNRDB)
+			t := (snrCeiling - snrDB) / (snrCeiling - c.FullNoiseSNRDB)
 			wetSNR = c.MaxWet * t
 		}
 	}
@@ -159,9 +166,9 @@ func EstimateFloorAndSNRDB(pcm []byte) (floorDB, p90DB, snrDB float64) {
 		levels = append(levels, frameRMSDB(pcm[off:off+fb]))
 	}
 	slices.Sort(levels)
-	p10 := levels[max(0, min(int(math.Round(float64(len(levels)-1)*0.10)), len(levels)-1))]
-	p90 := levels[max(0, min(int(math.Round(float64(len(levels)-1)*0.90)), len(levels)-1))]
-	return p10, p90, max(0, p90-p10)
+	p20 := levels[max(0, min(int(math.Round(float64(len(levels)-1)*0.20)), len(levels)-1))]
+	p85 := levels[max(0, min(int(math.Round(float64(len(levels)-1)*0.85)), len(levels)-1))]
+	return p20, p85, max(0, p85-p20)
 }
 
 func frameRMSDB(frame []byte) float64 {
@@ -206,7 +213,7 @@ func ProcessSplitPCM16(pcm []byte, cfg AdaptiveConfig) (asrPCM, vadPCM []byte, r
 		effectiveSNR = cfg.BypassSNRDB
 	}
 	wet, trigger := cfg.WetAndTrigger(floorDB, effectiveSNR)
-	useVADSidechain := floorDB > cfg.VADSidechainFloorDB || wet >= 0.15
+	useVADSidechain := floorDB > cfg.VADSidechainFloorDB || wet >= 0.10
 	rep = AdaptiveReport{
 		FloorDB:      floorDB,
 		SNRDB:        snrDB,

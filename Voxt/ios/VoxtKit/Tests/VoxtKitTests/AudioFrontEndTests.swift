@@ -14,12 +14,12 @@ struct AudioFrontEndTests {
         #expect(choice == MicRecorder.BuiltInMicChoice(id: 2, pattern: .cardioid))
     }
 
-    @Test func preferredBuiltInMicFallsBackToFrontSubcardioidOrNilWhenOmnidirectionalOnly() {
+    @Test func preferredBuiltInMicKeepsSystemDefaultWhenBottomIsOmnidirectionalOnly() {
         let frontOnly = [
             MicRecorder.BuiltInMicCandidate(id: 0, orientation: .bottom, supportedPatterns: [.omnidirectional]),
             MicRecorder.BuiltInMicCandidate(id: 1, orientation: .front, supportedPatterns: [.subcardioid, .omnidirectional]),
         ]
-        #expect(MicRecorder.preferredBuiltInMicChoice(from: frontOnly) == MicRecorder.BuiltInMicChoice(id: 1, pattern: .subcardioid))
+        #expect(MicRecorder.preferredBuiltInMicChoice(from: frontOnly) == nil)
 
         let omniOnly = [
             MicRecorder.BuiltInMicCandidate(id: 0, orientation: .bottom, supportedPatterns: [.omnidirectional]),
@@ -87,6 +87,47 @@ struct AudioFrontEndTests {
         let leadIn = rmsDB(Array(samples[(rate / 5)..<(rate * 9 / 10)]))
         let leadOut = rmsDB(Array(decoded[(rate / 5)..<(rate * 9 / 10)]))
         #expect(leadOut < leadIn - 4.0)
+    }
+
+    @Test func multilingualRemoteASREmitsLanguageScriptAnchorPrompt() {
+        var settings = AppSettings()
+        settings.speech.engine = .remote
+        settings.general.mainLanguage = "zh-Hans"
+        settings.general.otherLanguages = ["en"]
+
+        let prompt = VoiceSession.speechPrompt(for: settings, resolvedLanguage: nil)
+        #expect(prompt == "Spoken languages: 简体中文, English.")
+        // Single-language mode already sends explicit `language`, so no redundant prompt.
+        #expect(VoiceSession.speechPrompt(for: settings, resolvedLanguage: "zh-Hans") == nil)
+    }
+
+    @Test func audioTrimmerPreservesQuietSpeechWithoutChopping() {
+        let rate = Recording.sampleRate
+        var samples = [Float](repeating: 0, count: rate * 3) // 3 s
+        let floorAmp = Float(pow(10.0, -60.0 / 20.0))
+        let quietSpeechAmp = Float(pow(10.0, -45.0 / 20.0) * sqrt(2.0))
+        for i in 0..<samples.count {
+            samples[i] = floorAmp * Float(sin(Double(i) * 0.21))
+            if i >= rate / 2 && i < rate * 5 / 2 {
+                samples[i] += quietSpeechAmp * Float(sin(Double(i) * 0.08))
+            }
+        }
+        let trimmed = AudioTrimmer.trimSilence(Recording(samples: samples))
+        // Must retain the full 2.0 s of quiet speech (+ padding), never chopping down to < 1.8 s.
+        #expect(trimmed.duration >= 1.9)
+
+        // Shopping mall / cafe BGM (~ -38 dBFS floor) + soft trailing speech: must NOT trim at all.
+        var mall = [Float](repeating: 0, count: rate * 3)
+        let bgmAmp = Float(pow(10.0, -38.0 / 20.0) * sqrt(2.0))
+        let softSpeechAmp = Float(pow(10.0, -31.0 / 20.0) * sqrt(2.0))
+        for i in 0..<mall.count {
+            mall[i] = bgmAmp * Float(sin(Double(i) * 0.17))
+            if i >= rate && i < rate * 2 {
+                mall[i] += softSpeechAmp * Float(sin(Double(i) * 0.09))
+            }
+        }
+        let mallTrimmed = AudioTrimmer.trimSilence(Recording(samples: mall))
+        #expect(mallTrimmed.samples.count == mall.count)
     }
 
     private func rmsDB(_ xs: [Float]) -> Double {

@@ -342,11 +342,12 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     }
 
     /// Picks the best directional built-in microphone capsule and polar pattern
-    /// for automatic close-talk whisper and off-axis noise rejection: prefers
-    /// `.bottom` (closest to mouth) then `.front`, and `.cardioid` then `.subcardioid`.
-    /// Returns `nil` when no directional polar pattern is supported.
+    /// on the `.bottom` microphone (nearest the speaker's mouth during dictation).
+    /// Never hijacks the default bottom mic onto the top/front earpiece capsule,
+    /// where narrow cardioid beamforming can muffle normal handheld speech.
     static func preferredBuiltInMicChoice(from candidates: [BuiltInMicCandidate]) -> BuiltInMicChoice? {
         let directional = candidates.compactMap { candidate -> (BuiltInMicCandidate, BuiltInMicCandidate.PolarPattern)? in
+            guard candidate.orientation == .bottom else { return nil }
             if candidate.supportedPatterns.contains(.cardioid) {
                 return (candidate, .cardioid)
             }
@@ -357,10 +358,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         }
         guard !directional.isEmpty else { return nil }
         let sorted = directional.sorted { lhs, rhs in
-            if lhs.0.orientation.rawValue != rhs.0.orientation.rawValue {
-                return lhs.0.orientation.rawValue < rhs.0.orientation.rawValue
-            }
-            return lhs.1.rawValue < rhs.1.rawValue
+            lhs.1.rawValue < rhs.1.rawValue
         }
         guard let best = sorted.first else { return nil }
         return BuiltInMicChoice(id: best.0.id, pattern: best.1)
@@ -606,7 +604,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         var fields: [String: String] = [
             "portType": input?.portType.rawValue ?? "none",
             "portName": input?.portName ?? "none",
-            "source": selectedSource?.dataSourceName ?? "default",
+            "micSource": selectedSource?.dataSourceName ?? "default",
             "orientation": orientationStr,
             "polar": polarStr,
             "hwRate": "\(Int(av.sampleRate.rounded()))",

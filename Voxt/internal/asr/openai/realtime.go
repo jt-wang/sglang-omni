@@ -79,7 +79,6 @@ func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, e
 	}
 	headers := http.Header{
 		"Authorization": []string{"Bearer " + c.key},
-		"OpenAI-Beta":   []string{"realtime=v1"},
 	}
 	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPClient: c.http,
@@ -105,15 +104,23 @@ func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, e
 		transcriptionCfg["prompt"] = prompt
 	}
 	updatePayload := map[string]any{
-		"type": "transcription_session.update",
+		"type": "session.update",
 		"session": map[string]any{
-			"input_audio_format":        "pcm16",
-			"input_audio_transcription": transcriptionCfg,
-			"turn_detection": map[string]any{
-				"type":                "server_vad",
-				"threshold":           0.45,
-				"prefix_padding_ms":   300,
-				"silence_duration_ms": 700,
+			"type": "transcription",
+			"audio": map[string]any{
+				"input": map[string]any{
+					"format": map[string]any{
+						"type": "audio/pcm",
+						"rate": realtimeSampleRate,
+					},
+					"transcription": transcriptionCfg,
+					"turn_detection": map[string]any{
+						"type":                "server_vad",
+						"threshold":           0.45,
+						"prefix_padding_ms":   300,
+						"silence_duration_ms": 700,
+					},
+				},
 			},
 		},
 	}

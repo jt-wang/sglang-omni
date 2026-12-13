@@ -9,11 +9,14 @@ public struct SpeechInput: Sendable {
     public var language: String?
     /// The dictionary's terms, as hints.
     public var terms: [Term]
+    /// Optional script/language anchor prompt for multilingual remote ASR.
+    public var prompt: String?
 
-    public init(recording: Recording, language: String?, terms: [Term]) {
+    public init(recording: Recording, language: String?, terms: [Term], prompt: String? = nil) {
         self.recording = recording
         self.language = language
         self.terms = terms
+        self.prompt = prompt
     }
 }
 
@@ -41,6 +44,13 @@ public extension StreamingSpeechSession {
 /// only waits for the final tail instead of decoding the entire recording from scratch.
 public protocol StreamingSpeechEngine: SpeechEngine {
     func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)?
+    func startStreaming(language: String?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)?
+}
+
+public extension StreamingSpeechEngine {
+    func startStreaming(language: String?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)? {
+        try await startStreaming(language: language, terms: terms)
+    }
 }
 
 public enum SpeechError: Error, Equatable {
@@ -691,7 +701,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             key: key,
             appID: appID.isEmpty ? nil : appID,
             language: input.language,
-            prompt: nil,
+            prompt: input.prompt,
             terms: input.terms
         ))
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -702,6 +712,10 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     }
 
     public func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
+        try await startStreaming(language: language, terms: terms, prompt: nil)
+    }
+
+    public func startStreaming(language: String?, terms: [Term], prompt: String?) async throws -> (any StreamingSpeechSession)? {
         let res = try await core.streamStart(StreamStartRequest(
             preset: preset.isEmpty ? nil : preset,
             endpoint: endpoint.isEmpty ? nil : endpoint,
@@ -709,7 +723,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             key: key,
             appID: appID.isEmpty ? nil : appID,
             language: language,
-            prompt: nil,
+            prompt: prompt,
             terms: terms
         ))
         guard res.streaming, let streamID = res.streamID, !streamID.isEmpty else {
