@@ -23,6 +23,7 @@ public final class AppModel: ObservableObject {
             }
             if settings.diagnostics != oldValue.diagnostics {
                 DiagnosticsLog.shared.setConfig(settings.diagnostics)
+                try? channel?.setDiagnosticsEnabled(settings.diagnostics.enabled)
             }
             if settings.keyboard.ready != oldValue.keyboard.ready {
                 if settings.keyboard.ready {
@@ -90,6 +91,7 @@ public final class AppModel: ObservableObject {
         let loaded = settingsStore.load()
         UILanguage.current = loaded.general.language
         DiagnosticsLog.shared.setConfig(loaded.diagnostics)
+        try? channel?.setDiagnosticsEnabled(loaded.diagnostics.enabled)
         try? channel?.setLanguage(loaded.general.language)
         settings = loaded
         let initialHistory = historyStore.entries()
@@ -327,12 +329,33 @@ public final class AppModel: ObservableObject {
     }
 
     func diagnosticReport() -> String {
-        DiagnosticsLog.shared.exportReport(
+        var report = DiagnosticsLog.shared.exportReport(
             appVersion: AppBuildInfo.currentDisplay,
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             speechEngine: speechDisplayName,
             llmPreset: settings.languageModel.preset
         )
+        let kbEntries = channel?.keyboardDiagnostics() ?? []
+        if !kbEntries.isEmpty {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var lines = ["", "--- Keyboard Extension Diagnostics (\(kbEntries.count)) ---"]
+            for entry in kbEntries {
+                let ts = iso.string(from: entry.timestamp)
+                lines.append(entry.detail.isEmpty ? "[\(ts)] \(entry.event)" : "[\(ts)] \(entry.event) | \(entry.detail)")
+            }
+            report += "\n" + lines.joined(separator: "\n")
+        }
+        return report
+    }
+
+    func clearDiagnostics() {
+        DiagnosticsLog.shared.clear()
+        channel?.clearKeyboardDiagnostics()
+    }
+
+    var totalDiagnosticEventCount: Int {
+        DiagnosticsLog.shared.count + (channel?.keyboardDiagnostics().count ?? 0)
     }
 
     /// Re-runs speech recognition + language model processing on a history entry's saved audio

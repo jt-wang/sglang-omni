@@ -233,6 +233,8 @@ public final class DictationChannel: @unchecked Sendable {
     private let ackURL: URL
     private let languageURL: URL
     private let experimentalMicURL: URL
+    private let diagEnabledURL: URL
+    private let keyboardDiagURL: URL
 
     public init(directory: URL, name: String) {
         self.directory = directory
@@ -242,6 +244,8 @@ public final class DictationChannel: @unchecked Sendable {
         ackURL = directory.appendingPathComponent("ack.json")
         languageURL = directory.appendingPathComponent("language.json")
         experimentalMicURL = directory.appendingPathComponent("experimental_mic.json")
+        diagEnabledURL = directory.appendingPathComponent("diag_enabled.json")
+        keyboardDiagURL = directory.appendingPathComponent("keyboard_diag.json")
     }
 
     private struct ResultAck: Codable {
@@ -250,6 +254,22 @@ public final class DictationChannel: @unchecked Sendable {
 
     private struct LanguagePreference: Codable {
         var language: String
+    }
+
+    private struct DiagnosticsFlag: Codable {
+        var enabled: Bool
+    }
+
+    public struct KeyboardDiagnosticEntry: Codable, Equatable, Sendable {
+        public var timestamp: Date
+        public var event: String
+        public var detail: String
+
+        public init(timestamp: Date = Date(), event: String, detail: String = "") {
+            self.timestamp = timestamp
+            self.event = event
+            self.detail = detail
+        }
     }
 
     func notificationName(_ signal: Signal) -> String { "\(name).dictation.\(signal.rawValue)" }
@@ -306,6 +326,44 @@ public final class DictationChannel: @unchecked Sendable {
     /// Reads the optional experimental in-keyboard capture config (nil when unset).
     public func experimentalMicConfig() -> ExperimentalKeyboardMicConfig? {
         read(ExperimentalKeyboardMicConfig.self, from: experimentalMicURL)
+    }
+
+    /// Syncs whether Debug Diagnostics logging is enabled so the keyboard extension
+    /// process records its own errors/fallbacks into the shared App Group ring buffer.
+    public func setDiagnosticsEnabled(_ enabled: Bool) throws {
+        try write(DiagnosticsFlag(enabled: enabled), to: diagEnabledURL)
+        if !enabled {
+            clearKeyboardDiagnostics()
+        }
+    }
+
+    public func isDiagnosticsEnabled() -> Bool {
+        read(DiagnosticsFlag.self, from: diagEnabledURL)?.enabled ?? false
+    }
+
+    /// Appends a diagnostic event from the keyboard extension process when Debug
+    /// Diagnostics is enabled (capped at 120 most recent entries, never logs secrets).
+    public func appendKeyboardDiagnostic(event: String, detail: String = "") {
+        guard isDiagnosticsEnabled() else { return }
+        var entries = read([KeyboardDiagnosticEntry].self, from: keyboardDiagURL) ?? []
+        let safeDetail = String(detail.prefix(240))
+        entries.append(KeyboardDiagnosticEntry(event: event, detail: safeDetail))
+        if entries.count > 120 {
+            entries.removeFirst(entries.count - 120)
+        }
+        try? write(entries, to: keyboardDiagURL)
+    }
+
+    /// Reads diagnostic events recorded by the keyboard extension process.
+    public func keyboardDiagnostics() -> [KeyboardDiagnosticEntry] {
+        read([KeyboardDiagnosticEntry].self, from: keyboardDiagURL) ?? []
+    }
+
+    /// Clears recorded keyboard extension diagnostic events.
+    public func clearKeyboardDiagnostics() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: keyboardDiagURL)
     }
 
     /// Calls handler, on the main queue, whenever the other side posts

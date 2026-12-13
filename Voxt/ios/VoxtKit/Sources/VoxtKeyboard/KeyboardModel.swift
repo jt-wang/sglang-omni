@@ -146,6 +146,8 @@ public final class KeyboardModel: ObservableObject {
     /// True while the current recording/processing is handled by `inKeyboardBackend`.
     private var usingInKeyboardBackend = false
     private var inKeyboardProcessing = false
+    /// Prevents repeated failed attempts if the experimental backend errored in this session.
+    private var inKeyboardDisabledUntilRefresh = false
     /// How often the keyboard reads the state when no notification comes
     /// (the app's heartbeat running out, a missed notification).
     var poll: Duration = .seconds(1)
@@ -315,10 +317,11 @@ public final class KeyboardModel: ObservableObject {
         let hostState = channel.state()
         let hostAlive = hostState?.isAlive(at: Date()) == true
         let hostBusy = hostAlive && (hostState?.phase == .recording || hostState?.phase == .processing)
-        if !hostBusy, let backend = inKeyboardBackend, backend.isAvailable {
+        if !hostBusy, !inKeyboardDisabledUntilRefresh, let backend = inKeyboardBackend, backend.isAvailable {
             if startInKeyboardCapture(using: backend) {
                 return
             }
+            channel.appendKeyboardDiagnostic(event: "kb.webkit.start_refused")
             // Start refused: fall through immediately to Route A below.
         }
         guard let state = hostState, hostAlive else {
@@ -396,15 +399,19 @@ public final class KeyboardModel: ObservableObject {
                 case .success(let text):
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty {
+                        self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.empty")
                         self.show(.failed("No speech was heard."))
                     } else if self.onScreen && self.input.isReadyForInput {
+                        self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.delivered", detail: "chars=\(trimmed.count)")
                         self.insert(trimmed, at: Field(self.input))
                         self.show(.ready)
                     } else {
+                        self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.recovery", detail: "chars=\(trimmed.count)")
                         self.recoveryText = trimmed
                         self.show(.ready)
                     }
                 case .failure(let error):
+                    self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.finish_error", detail: error.localizedDescription)
                     self.show(.failed(error.localizedDescription))
                 }
             }
@@ -531,6 +538,7 @@ public final class KeyboardModel: ObservableObject {
         inKeyboardProcessing = false
         show(.recording(0))
 
+        channel?.appendKeyboardDiagnostic(event: "kb.webkit.start")
         let startedOK = backend.start(
             onLevel: { [weak self] level in
                 guard let self, self.usingInKeyboardBackend, self.stage != nil else { return }
@@ -544,14 +552,28 @@ public final class KeyboardModel: ObservableObject {
                 guard let self, self.usingInKeyboardBackend else { return }
                 self.usingInKeyboardBackend = false
                 self.inKeyboardProcessing = false
+                self.inKeyboardDisabledUntilRefresh = true
                 self.stage = nil
                 self.liveTranscript = ""
                 self.note = reason
+                self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.error", detail: reason)
                 // Automatic fallback to Route A: if the container app is alive, start
-                // normal recording; otherwise open Voxt to activate Route A cleanly.
+                // normal recording immediately; otherwise open Voxt to activate Route A cleanly.
                 if let state = self.channel?.state(), state.isAlive(at: Date()) {
-                    self.refresh()
+                    self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.fallback_route_a", detail: "host_alive")
+                    if let id = self.send(.start) {
+                        self.recordingDocumentID = self.input.documentIdentifier
+                        self.started = id
+                        self.stage = .listening
+                        self.choice = self.preferredChoice
+                        self.levels = []
+                        self.startedAt = Date()
+                        self.show(.recording(0))
+                    } else {
+                        self.refresh()
+                    }
                 } else {
+                    self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.fallback_route_a", detail: "open_app")
                     self.show(.off)
                     self.openApp(DictationChannel.startURL)
                 }
@@ -631,9 +653,11 @@ public final class KeyboardModel: ObservableObject {
                     return
                 }
                 if retried == now {
+                    self.channel?.appendKeyboardDiagnostic(event: "kb.insert.recovery", detail: "host_rejected_after_retry")
                     self.recoveryText = text
                 }
             } else if settled == now {
+                self.channel?.appendKeyboardDiagnostic(event: "kb.insert.recovery", detail: "not_on_screen_or_not_ready")
                 self.recoveryText = text
             }
         }
@@ -687,6 +711,7 @@ public final class KeyboardModel: ObservableObject {
         }
         if let backend = inKeyboardBackend, !backend.isAvailable {
             backend.teardown()
+            inKeyboardDisabledUntilRefresh = false
         }
         let state = channel.state()
         let phase = state?.phase

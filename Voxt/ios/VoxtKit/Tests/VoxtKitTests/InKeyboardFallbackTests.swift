@@ -181,4 +181,31 @@ struct InKeyboardFallbackTests {
         #expect(b.cancelCount == 1)
         #expect(!m.isRecording)
     }
+
+    @Test func keyboardDiagnosticsTrackErrorsAcrossProcessesAndHandOffToLiveRouteA() throws {
+        let ch = DictationChannel(directory: scratchDirectory(), name: "test.ikb.diag.\(UUID().uuidString)")
+        try ch.setDiagnosticsEnabled(true)
+        // Host IS alive in background (Route A ready).
+        try ch.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(60)))
+
+        let b = FakeInKeyboardBackend()
+        b.isAvailable = true
+        let m = KeyboardModel(channel: ch, input: FakeInput(), openApp: { _ in }, inKeyboardBackend: b)
+        m.appear()
+        m.press()
+        #expect(m.isRecording)
+
+        // Simulate WebKit failure: must log kb.webkit.error AND immediately start Route A recording.
+        b.failureHandler?("simulated webkit error")
+        #expect(m.isRecording)
+        #expect(ch.command()?.action == .start)
+
+        let events = ch.keyboardDiagnostics()
+        #expect(events.contains { $0.event == "kb.webkit.error" && $0.detail.contains("simulated webkit error") })
+        #expect(events.contains { $0.event == "kb.webkit.fallback_route_a" && $0.detail == "host_alive" })
+
+        // Disabling diagnostics clears keyboard diagnostic events.
+        try ch.setDiagnosticsEnabled(false)
+        #expect(ch.keyboardDiagnostics().isEmpty)
+    }
 }

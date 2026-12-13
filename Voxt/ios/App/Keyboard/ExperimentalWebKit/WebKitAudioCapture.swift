@@ -72,7 +72,7 @@ final class WebKitAudioCapture: NSObject {
             finishAudio(.failure(CaptureError.emptyAudio))
             return
         }
-        webView.evaluateJavaScript("window.__voxtStop && window.__voxtStop();", completionHandler: nil)
+        webView.evaluateJavaScript("if (window.__voxtStop) { window.__voxtStop(); } 0;", completionHandler: nil)
         stopWatchdog?.cancel()
         stopWatchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -91,7 +91,7 @@ final class WebKitAudioCapture: NSObject {
         onLevel = nil
         onFailure = nil
         onAudio = nil
-        webView?.evaluateJavaScript("window.__voxtCancel && window.__voxtCancel();", completionHandler: nil)
+        webView?.evaluateJavaScript("if (window.__voxtCancel) { window.__voxtCancel(); } 0;", completionHandler: nil)
     }
 
     /// Completely destroys the hidden `WKWebView` so zero extra RAM is held
@@ -139,7 +139,10 @@ final class WebKitAudioCapture: NSObject {
 
     private func triggerJSStart() {
         pendingStart = false
-        webView?.evaluateJavaScript("window.__voxtStart && window.__voxtStart();") { [weak self] _, error in
+        // Return a primitive (0) rather than the async function's Promise object;
+        // WKWebView.evaluateJavaScript throws WKErrorJavaScriptResultTypeIsUnsupported
+        // if an expression evaluates to a Promise.
+        webView?.evaluateJavaScript("if (window.__voxtStart) { window.__voxtStart(); } 0;") { [weak self] _, error in
             if let error {
                 Task { @MainActor in
                     self?.failCapture(error.localizedDescription)
@@ -169,7 +172,7 @@ final class WebKitAudioCapture: NSObject {
         onLevel = nil
         onFailure = nil
         onAudio = nil
-        webView?.evaluateJavaScript("window.__voxtCancel && window.__voxtCancel();", completionHandler: nil)
+        webView?.evaluateJavaScript("if (window.__voxtCancel) { window.__voxtCancel(); } 0;", completionHandler: nil)
         if let audioCB {
             audioCB(.failure(CaptureError.unavailable(reason)))
         } else {

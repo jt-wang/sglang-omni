@@ -532,7 +532,7 @@ struct DiagnosticsSettings: View {
                     .accessibilityIdentifier("diagnostics.copy")
 
                     Button(role: .destructive) {
-                        DiagnosticsLog.shared.clear()
+                        model.clearDiagnostics()
                         eventCount = 0
                     } label: {
                         Text(L("Clear logs"))
@@ -544,10 +544,10 @@ struct DiagnosticsSettings: View {
         .voxtGroupedSurface()
         .navigationTitle(L("Debug diagnostics"))
         .onAppear {
-            eventCount = DiagnosticsLog.shared.count
+            eventCount = model.totalDiagnosticEventCount
         }
         .onChange(of: model.settings.diagnostics.enabled) { _, _ in
-            eventCount = DiagnosticsLog.shared.count
+            eventCount = model.totalDiagnosticEventCount
         }
         .alert(item: $pendingOptIn) { kind in
             Alert(
