@@ -114,9 +114,9 @@ import AppKit
         try writeSnapshot(KeyboardView(model: offModel, showsNextKeyboard: true, nextKeyboard: {}, returnKeyTitle: "Return", returnKeyProminent: false), name: "kb-off-dark.png", dark: true)
 
         let capsulePreview = VStack(spacing: 18) {
-            VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.15), width: 204, height: 54, accessibilityLabel: "Low") {}
-            VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.55), width: 204, height: 54, accessibilityLabel: "Mid") {}
-            VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.92), width: 204, height: 54, accessibilityLabel: "High") {}
+            VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.15), width: 184, height: 50, accessibilityLabel: "Low") {}
+            VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.55), width: 184, height: 50, accessibilityLabel: "Mid") {}
+            VoxtVoiceCaptureCapsule(mode: .recording(levels: [], level: 0.92), width: 184, height: 50, accessibilityLabel: "High") {}
         }
         try writeSnapshot(capsulePreview, name: "siri-wave-light.png", dark: false)
         try writeSnapshot(capsulePreview, name: "siri-wave-dark.png", dark: true)
