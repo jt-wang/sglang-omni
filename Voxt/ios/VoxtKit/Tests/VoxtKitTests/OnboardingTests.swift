@@ -19,10 +19,16 @@ import VoxtKit
         progress.advance()
         #expect(progress.screen == .fullAccess)
         progress.advance()
+        #expect(progress.screen == .connectAI)
+        progress.advance()
         #expect(progress.screen == .tryIt)
         progress.advance()
         #expect(progress.screen == nil)
         #expect(progress.isDone)
+
+        progress.goTo(.connectAI)
+        #expect(progress.screen == .connectAI)
+        #expect(!progress.isDone)
     }
 
     @Test func existingUserSkipsWalkthroughAndSetUpAgainReopensKeyboardSteps() {

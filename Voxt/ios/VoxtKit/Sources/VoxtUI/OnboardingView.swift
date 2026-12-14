@@ -5,11 +5,12 @@ import VoxtKit
 import UIKit
 #endif
 
-/// First-open walkthrough ported from Voxt Mobile 1.x in pure monochrome + Liquid Glass:
+/// First-open walkthrough in pure monochrome + Liquid Glass:
 /// 1. Welcome (concrete before/after example)
-/// 2. Add the Voxt keyboard (animated miniature iOS Settings diagram)
-/// 3. Allow Full Access (miniature confirmation dialog + plain privacy explanation)
-/// 4. Try it (pure keyboard test box with zero competing in-app mic)
+/// 2. Add the Voxt keyboard (accurate iOS 18/26/27 Settings path + live detection)
+/// 3. Allow Full Access & Microphone (1-tap system mic permission + Full Access guide)
+/// 4. Connect AI model (instant iCloud Keychain restore OR inline key + Test Connection)
+/// 5. Try it (pure keyboard test box with full AI-polished experience)
 struct OnboardingView: View {
     @ObservedObject var model: AppModel
     let step: OnboardingProgress.Step
@@ -30,6 +31,8 @@ struct OnboardingView: View {
                 AddKeyboardStep(model: model)
             case .fullAccess:
                 FullAccessStep(model: model)
+            case .connectAI:
+                ConnectAIStep(model: model)
             case .tryIt:
                 TryItStep(model: model)
             }
@@ -166,42 +169,89 @@ private struct WelcomeStep: View {
     }
 }
 
-// MARK: - Step 2: Add the Voxt keyboard (looping miniature iOS Settings mockup)
+// MARK: - Step 2: Add the Voxt keyboard (accurate iOS 18/26/27 Settings path + live detection)
 
 private struct AddKeyboardStep: View {
     @ObservedObject var model: AppModel
     @Environment(\.voxtTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tapStage = 0
 
     var body: some View {
         OnboardingPage(
             title: L("Add the Voxt keyboard"),
-            button: L("Continue"),
-            secondaryButton: L("Skip for now"),
-            action: { model.advanceOnboarding() },
-            secondaryAction: { model.finishOnboarding() }
+            button: model.isKeyboardAddedInSystem ? L("Continue") : L("Open Settings"),
+            secondaryButton: model.isKeyboardAddedInSystem ? L("Skip for now") : L("I've added it"),
+            action: {
+                if model.isKeyboardAddedInSystem {
+                    model.advanceOnboarding()
+                } else {
+                    openSystemSettings()
+                }
+            },
+            secondaryAction: {
+                if model.isKeyboardAddedInSystem {
+                    model.finishOnboarding()
+                } else {
+                    model.advanceOnboarding()
+                }
+            }
         ) {
-            Text(L("Settings opens on Voxt. Tap Keyboards, then turn on Voxt."))
+            if model.isKeyboardAddedInSystem {
+                VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
+                    HStack(spacing: VoxtSpacing.sp3) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(theme.colors.ink.color)
+                        Text(L("Voxt keyboard added"))
+                            .voxtText(.callout)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Spacer()
+                    }
+                }
+            }
+
+            Text(L("Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access."))
                 .voxtText(.callout)
                 .foregroundStyle(theme.colors.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
 
-            HStack(alignment: .top, spacing: VoxtSpacing.sp2) {
-                MiniSettingsPage(back: L("Apps"), title: "Voxt") {
-                    MiniSettingsRow(title: L("Microphone"))
-                    MiniSettingsRow(title: L("Keyboards"), chevron: true, highlighted: tapStage == 0)
+            VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                    Text(L("Only seeing Language in Voxt's Settings page?"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    Text(L("Tap Back (‹), then open General → Keyboard → Keyboards → Add New Keyboard → Voxt. Tap Voxt again to turn on Allow Full Access."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                MiniSettingsPage(back: "Voxt", title: L("Keyboards")) {
-                    MiniSettingsRow(title: "Voxt", toggle: tapStage >= 1, highlighted: tapStage == 1)
-                    MiniSettingsRow(title: L("Full Access"), toggle: false)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(alignment: .top, spacing: VoxtSpacing.sp2) {
+                MiniSettingsPage(back: L("General"), title: L("Keyboards")) {
+                    MiniSettingsRow(title: L("Add New Keyboard…"), chevron: true, highlighted: tapStage == 0)
+                    MiniSettingsRow(title: "Voxt", chevron: true, highlighted: tapStage == 1)
+                }
+                MiniSettingsPage(back: L("Keyboards"), title: "Voxt") {
+                    MiniSettingsRow(title: L("Full Access"), toggle: tapStage >= 2, highlighted: tapStage == 2)
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L("Settings opens on Voxt. Tap Keyboards, then turn on Voxt."))
+            .accessibilityLabel(L("Tap Back (‹), then open General → Keyboard → Keyboards → Add New Keyboard → Voxt. Tap Voxt again to turn on Allow Full Access."))
+        }
+        .onAppear {
+            model.refreshKeyboardInstallation()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                model.refreshKeyboardInstallation()
+            }
         }
         .task {
-            guard !reduceMotion else { tapStage = 1; return }
+            guard !reduceMotion else { tapStage = 2; return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1.4))
                 withAnimation(.easeInOut(duration: 0.28)) {
@@ -210,27 +260,70 @@ private struct AddKeyboardStep: View {
             }
         }
     }
+
+    private func openSystemSettings() {
+        #if os(iOS)
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+        #endif
+    }
 }
 
-// MARK: - Step 3: Allow Full Access
+// MARK: - Step 3: Allow Full Access & Microphone
 
 private struct FullAccessStep: View {
     @ObservedObject var model: AppModel
     @Environment(\.voxtTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var explained = false
+    @State private var requestingMic = false
 
     var body: some View {
         OnboardingPage(
-            title: L("Then allow Full Access"),
-            button: L("Open Settings"),
-            secondaryButton: L("Skip for now"),
-            action: openSettings,
-            secondaryAction: { model.finishOnboarding() }
+            title: L("Allow Microphone & Full Access"),
+            button: L("Continue"),
+            secondaryButton: L("Open Settings"),
+            action: { model.advanceOnboarding() },
+            secondaryAction: openSettings
         ) {
-            Text(L("The keyboard needs it to talk to the Voxt app on this iPhone. Nothing is sent anywhere except the model you choose."))
+            Text(L("Voxt needs Microphone access to hear you, and keyboard Full Access so the keyboard can talk to Voxt on this iPhone."))
                 .voxtText(.callout)
                 .foregroundStyle(theme.colors.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
+
+            VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
+                HStack(spacing: VoxtSpacing.sp3) {
+                    Image(systemName: model.microphonePermissionGranted ? "checkmark.circle.fill" : "mic.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(theme.colors.ink.color)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Microphone"))
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Text(model.microphonePermissionGranted ? L("Allowed") : L("Tap to allow so iOS registers microphone access"))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 6)
+                    if !model.microphonePermissionGranted {
+                        Button {
+                            guard !requestingMic else { return }
+                            requestingMic = true
+                            Task {
+                                _ = await model.requestMicrophoneAccess()
+                                requestingMic = false
+                            }
+                        } label: {
+                            Text(L("Allow"))
+                        }
+                        .buttonStyle(.voxt(.primary, size: .compact))
+                        .disabled(requestingMic)
+                        .accessibilityIdentifier("onboarding.allowMic")
+                    }
+                }
+            }
 
             if explained {
                 VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
@@ -248,8 +341,7 @@ private struct FullAccessStep: View {
             }
 
             ZStack {
-                MiniSettingsPage(back: "Voxt", title: L("Keyboards")) {
-                    MiniSettingsRow(title: "Voxt", toggle: true)
+                MiniSettingsPage(back: L("Keyboards"), title: "Voxt") {
                     MiniSettingsRow(title: L("Full Access"), toggle: true, highlighted: true)
                     Color.clear.frame(height: 120)
                 }
@@ -282,12 +374,21 @@ private struct FullAccessStep: View {
                 .offset(y: 44)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L("Then allow Full Access"))
+            .accessibilityLabel(L("Allow Microphone & Full Access"))
+        }
+        .onAppear {
+            model.refreshMicrophoneStatus()
+            model.refreshKeyboardInstallation()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                model.refreshMicrophoneStatus()
+                model.refreshKeyboardInstallation()
+            }
         }
     }
 
     private func openSettings() {
-        model.advanceOnboarding()
         #if os(iOS)
         if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
@@ -296,7 +397,234 @@ private struct FullAccessStep: View {
     }
 }
 
-// MARK: - Step 4: Try it (pure keyboard test field, ZERO competing in-app mic)
+// MARK: - Step 4: Connect AI model (so Try It delivers the full AI-polished experience)
+
+private struct ConnectAIStep: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.voxtTheme) private var theme
+    @State private var apiKey = ""
+    @State private var revealKey = false
+    @State private var reuseOpenAIForSpeech = true
+    @State private var showEditorWhenReady = false
+    @State private var testing = false
+    @State private var testSucceeded = false
+    @State private var testMessage: String?
+    @State private var testTask: Task<Void, Never>?
+
+    private var selectedPreset: Preset? {
+        model.presets.first { $0.id == model.settings.languageModel.preset }
+    }
+
+    private var activeAccount: String {
+        KeyAccount.languageModel(model.settings.languageModel.preset)
+    }
+
+    private var isOpenAI: Bool {
+        model.settings.languageModel.preset == "openai"
+    }
+
+    var body: some View {
+        let ready = model.llmReady
+        OnboardingPage(
+            title: L("Connect your AI model"),
+            button: L("Continue"),
+            secondaryButton: ready ? nil : L("Set up later"),
+            action: {
+                persistCurrentKeyIfNeeded()
+                model.advanceOnboarding()
+            },
+            secondaryAction: {
+                model.advanceOnboarding()
+            }
+        ) {
+            Text(L("Voxt uses your language model to remove fillers, fix punctuation, and polish speech. Keys sync end-to-end encrypted via iCloud Keychain."))
+                .voxtText(.callout)
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if ready && !showEditorWhenReady {
+                VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
+                    VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(theme.colors.ink.color)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.restoredFromICloud ? L("Restored from iCloud") : L("AI model ready"))
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                Text(model.llmDisplayName)
+                                    .voxtText(.footnote)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                            Spacer()
+                            Button(L("Change")) {
+                                withAnimation(VoxtMotion.snappy) {
+                                    showEditorWhenReady = true
+                                }
+                            }
+                            .buttonStyle(.voxt(.subtle, size: .compact))
+                        }
+                    }
+                }
+            } else {
+                VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
+                    VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+                        HStack {
+                            Text(L("Service"))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                            Spacer()
+                            Menu {
+                                ForEach(model.presets) { preset in
+                                    Button {
+                                        model.settings.languageModel.preset = preset.id
+                                        model.settings.languageModel.baseURL = ""
+                                        model.settings.languageModel.model = ""
+                                    } label: {
+                                        if preset.id == model.settings.languageModel.preset {
+                                            Label(preset.name, systemImage: "checkmark")
+                                        } else {
+                                            Text(preset.name)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                VoxtActionChip(model.llmDisplayName, trailingSymbol: "chevron.down", style: .outlined)
+                            }
+                        }
+
+                        if selectedPreset?.keyOptional != true {
+                            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                Text(L("API key"))
+                                    .voxtText(.footnote)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    Group {
+                                        if revealKey {
+                                            TextField(L("Paste API key"), text: $apiKey)
+                                        } else {
+                                            SecureField(L("Paste API key"), text: $apiKey)
+                                        }
+                                    }
+                                    #if os(iOS)
+                                    .textInputAutocapitalization(.never)
+                                    #endif
+                                    .autocorrectionDisabled()
+                                    .font(.system(size: 14, design: .monospaced))
+                                    .accessibilityIdentifier("onboarding.apiKey")
+
+                                    Button {
+                                        revealKey.toggle()
+                                    } label: {
+                                        Image(systemName: revealKey ? "eye.slash" : "eye")
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(theme.colors.groupedCanvas.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+                                )
+                            }
+                        }
+
+                        if isOpenAI {
+                            Toggle(isOn: $reuseOpenAIForSpeech) {
+                                Text(L("Also use this OpenAI key for speech recognition"))
+                                    .voxtText(.footnote)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                            }
+                        }
+
+                        Button {
+                            persistCurrentKeyIfNeeded()
+                            testTask?.cancel()
+                            testTask = Task { await runTest() }
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                if testing {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(testing ? L("Testing…") : L("Test connection"))
+                            }
+                        }
+                        .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                        .disabled(testing || (selectedPreset?.keyOptional != true && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        .accessibilityIdentifier("onboarding.testAI")
+
+                        if let testMessage {
+                            VoxtNotice(tone: testSucceeded ? .neutral : .error, message: testMessage)
+                        }
+                    }
+                }
+            }
+        }
+        .task {
+            if model.presets.isEmpty {
+                await model.loadCatalogues()
+            }
+            loadKeyForCurrentPreset()
+        }
+        .onChange(of: model.settings.languageModel.preset) { _, _ in
+            testTask?.cancel()
+            testing = false
+            testMessage = nil
+            testSucceeded = false
+            loadKeyForCurrentPreset()
+        }
+        .onChange(of: apiKey) { _, _ in
+            persistCurrentKeyIfNeeded()
+        }
+        .onChange(of: reuseOpenAIForSpeech) { _, _ in
+            persistCurrentKeyIfNeeded()
+        }
+        .onDisappear {
+            testTask?.cancel()
+            testTask = nil
+        }
+    }
+
+    private func loadKeyForCurrentPreset() {
+        apiKey = model.keys.key(activeAccount) ?? ""
+    }
+
+    private func persistCurrentKeyIfNeeded() {
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        _ = model.saveKey(trimmed, for: activeAccount)
+        if isOpenAI && reuseOpenAIForSpeech {
+            _ = model.saveKey(trimmed, for: KeyAccount.speech("openai"))
+            model.settings.speech.engine = .remote
+            model.settings.speech.preset = "openai"
+        }
+        model.saveNow()
+    }
+
+    private func runTest() async {
+        testing = true
+        defer {
+            if !Task.isCancelled { testing = false }
+        }
+        do {
+            let result = try await model.core.testProvider(model.settings.languageModel.provider(keys: model.keys))
+            guard !Task.isCancelled else { return }
+            testSucceeded = true
+            testMessage = L("Connected in %d ms.", result.latencyMillis)
+        } catch {
+            guard !Task.isCancelled else { return }
+            testSucceeded = false
+            testMessage = L("Not connected: %@", error.localizedDescription)
+        }
+    }
+}
+
+// MARK: - Step 5: Try it (pure keyboard test field, ZERO competing in-app mic)
 
 private struct TryItStep: View {
     @ObservedObject var model: AppModel
@@ -319,6 +647,19 @@ private struct TryItStep: View {
             action: { model.finishOnboarding() },
             secondaryAction: { model.finishOnboarding() }
         ) {
+            if !model.llmReady {
+                Button {
+                    model.goToOnboardingStep(.connectAI)
+                } label: {
+                    VoxtNotice(
+                        tone: .warning,
+                        message: L("No AI model connected yet. Tap here to connect one for full AI polish.")
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("onboarding.tryItConnectAI")
+            }
+
             VoxtTextArea(
                 text: $text,
                 placeholder: L("Say anything"),
@@ -365,6 +706,9 @@ private struct TryItStep: View {
         .onAppear {
             progress = TryItProgress(startHistoryCount: model.history.count)
             model.refreshKeyboardInstallation()
+            if model.isKeyboardAddedInSystem && model.microphonePermissionGranted && !model.keyboardActive {
+                Task { await model.activateKeyboardNow() }
+            }
             focused = true
         }
         .onChange(of: scenePhase) { _, phase in

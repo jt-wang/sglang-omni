@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SwiftUI
 import VoxtBridge
@@ -48,6 +49,14 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var syncStatus: VoxtSyncStatus = .localOnly
     /// True when the Voxt keyboard extension is enabled in iOS Settings → Keyboards.
     @Published public private(set) var isKeyboardAddedInSystem = false
+    /// True when iOS microphone permission has already been granted.
+    @Published public private(set) var microphonePermissionGranted = false
+    /// Whether API keys (iCloud Keychain) and non-secret settings (iCloud KVS) sync via iCloud.
+    @Published public private(set) var iCloudSyncEnabled = true
+    /// Timestamp of the last completed iCloud settings sync, if any.
+    @Published public private(set) var iCloudLastSyncedAt: Date?
+    /// True when settings or an API key were restored automatically from iCloud on launch.
+    @Published public private(set) var restoredFromICloud = false
     /// Shown briefly when woken from the keyboard extension so the user knows to swipe back.
     @Published public var keyboardJustWoken = false
     /// Shown when waking the keyboard failed instead of falsely reporting ready.
@@ -66,6 +75,10 @@ public final class AppModel: ObservableObject {
     let core: CoreService
     let keys: KeyStore
     private let channel: DictationChannel?
+    private let cloudSync: ICloudSettingsSync?
+    private let microphoneAllowedClosure: @Sendable () async -> Bool
+    private var iCloudObserver: NSObjectProtocol?
+    private var isApplyingCloudUpdate = false
     private let settingsStore: SettingsStore
     private let historyStore: HistoryStore
     private let defaults: UserDefaults
@@ -78,28 +91,51 @@ public final class AppModel: ObservableObject {
     public init(core: CoreService, keys: KeyStore, recorder: AudioRecorder & MicrophoneHolder, directory: URL,
                 saveDelay: Duration = .milliseconds(500), channel: DictationChannel? = nil,
                 syncProvider: SettingsSyncProvider? = nil,
+                cloudSync: ICloudSettingsSync? = nil,
                 defaults: UserDefaults = .standard,
                 microphoneAllowed: @escaping @Sendable () async -> Bool) {
         self.saveDelay = saveDelay
         self.core = core
         self.keys = keys
         self.channel = channel
+        self.cloudSync = cloudSync
+        self.microphoneAllowedClosure = microphoneAllowed
         self.syncProvider = syncProvider
         self.defaults = defaults
         self.syncStatus = syncProvider == nil ? .localOnly : .idle(lastSynced: nil)
+        let syncOn = defaults.object(forKey: ICloudSettingsSync.enabledDefaultsKey) as? Bool ?? true
+        self.iCloudSyncEnabled = syncOn
         settingsStore = SettingsStore(directory: directory)
         historyStore = HistoryStore(directory: directory)
         takes = TakeStore(directory: directory.appendingPathComponent("Takes", isDirectory: true))
         takes.recover()
-        let loaded = settingsStore.load()
+        var loaded = settingsStore.load()
+        var restoredCloud = false
+        if syncOn, let remote = cloudSync?.readRemote() {
+            let localTS = (defaults.object(forKey: ICloudSettingsSync.localTimestampDefaultsKey) as? Date) ?? .distantPast
+            let merged = ICloudSettingsSync.merge(local: loaded, localUpdatedAt: localTS, remote: remote)
+            if merged != loaded {
+                loaded = merged
+                _ = try? settingsStore.save(loaded)
+                defaults.set(max(localTS, remote.updatedAt), forKey: ICloudSettingsSync.localTimestampDefaultsKey)
+                restoredCloud = true
+            }
+            self.iCloudLastSyncedAt = remote.updatedAt
+        }
         UILanguage.current = loaded.general.language
         DiagnosticsLog.shared.setConfig(loaded.diagnostics)
         try? channel?.setDiagnosticsEnabled(loaded.diagnostics.enabled)
         try? channel?.setLanguage(loaded.general.language)
         settings = loaded
+        let existingKey = keys.key(KeyAccount.languageModel(loaded.languageModel.preset)) ?? ""
+        if syncOn && !existingKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            restoredCloud = true
+        }
+        self.restoredFromICloud = restoredCloud
         let initialHistory = historyStore.entries()
         let initialKeyboardAdded = Self.detectKeyboardInSystem()
         isKeyboardAddedInSystem = initialKeyboardAdded
+        microphonePermissionGranted = Self.detectMicrophoneGranted()
         onboarding = OnboardingProgress.load(
             from: defaults,
             alreadySetUp: !initialHistory.isEmpty || initialKeyboardAdded || loaded.keyboard.ready
@@ -138,6 +174,23 @@ public final class AppModel: ObservableObject {
         ingestPendingKeyboardHistory()
         syncKnownDictionaryTerms()
         syncExperimentalKeyboardMicConfig()
+        if cloudSync != nil {
+            iCloudObserver = NotificationCenter.default.addObserver(
+                forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+                object: NSUbiquitousKeyValueStore.default,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.pullFromICloud()
+                }
+            }
+        }
+    }
+
+    deinit {
+        if let iCloudObserver {
+            NotificationCenter.default.removeObserver(iCloudObserver)
+        }
     }
 
     /// The app on this device: the Go core, the Keychain, the microphone
@@ -152,20 +205,24 @@ public final class AppModel: ObservableObject {
                 recorder: FileAudioRecorder(url: URL(fileURLWithPath: testAudioPath)),
                 directory: support,
                 channel: DictationChannel.shared(),
+                cloudSync: ICloudSettingsSync(),
                 microphoneAllowed: { true }
             )
         }
         return AppModel(core: VoxtCore(), keys: KeychainStore(), recorder: MicRecorder(), directory: support,
-                        channel: DictationChannel.shared(), microphoneAllowed: { await MicRecorder.requestPermission() })
+                        channel: DictationChannel.shared(), cloudSync: ICloudSettingsSync(),
+                        microphoneAllowed: { await MicRecorder.requestPermission() })
     }
 
     /// The app came to the screen: refreshes system keyboard detection and turns
     /// the keyboard's session on when opted into Ready when Voxt opens.
     public func readyKeyboard() async {
+        pullFromICloud()
         ingestPendingLearnedTerms()
         ingestPendingKeyboardHistory()
         syncKnownDictionaryTerms()
         refreshKeyboardInstallation()
+        refreshMicrophoneStatus()
         guard settings.keyboard.ready else { return }
         await dictation?.activate()
         if dictation?.active == true {
@@ -216,6 +273,28 @@ public final class AppModel: ObservableObject {
         isKeyboardAddedInSystem = Self.detectKeyboardInSystem()
     }
 
+    /// Refreshes the cached iOS microphone permission flag.
+    public func refreshMicrophoneStatus() {
+        microphonePermissionGranted = Self.detectMicrophoneGranted()
+    }
+
+    /// Prompts for iOS microphone access (e.g., during onboarding so iOS registers
+    /// the Microphone row in Settings → Voxt before the user opens Settings).
+    @discardableResult
+    public func requestMicrophoneAccess() async -> Bool {
+        let allowed = await microphoneAllowedClosure()
+        microphonePermissionGranted = allowed || Self.detectMicrophoneGranted()
+        return microphonePermissionGranted
+    }
+
+    private static func detectMicrophoneGranted() -> Bool {
+        #if os(iOS)
+        return AVAudioApplication.shared.recordPermission == .granted
+        #else
+        return true
+        #endif
+    }
+
     private static func detectKeyboardInSystem() -> Bool {
         #if os(iOS)
         let bundlePrefix = (Bundle.main.bundleIdentifier ?? "io.jingtao.voxtmobile") + "."
@@ -241,6 +320,48 @@ public final class AppModel: ObservableObject {
         onboarding.save(to: defaults)
     }
 
+    public func goToOnboardingStep(_ step: OnboardingProgress.Step) {
+        onboarding.goTo(step)
+        onboarding.save(to: defaults)
+    }
+
+    /// Toggles iCloud sync for API keys (iCloud Keychain) and non-secret settings (iCloud KVS).
+    public func setICloudSyncEnabled(_ enabled: Bool) {
+        guard iCloudSyncEnabled != enabled else { return }
+        iCloudSyncEnabled = enabled
+        defaults.set(enabled, forKey: ICloudSettingsSync.enabledDefaultsKey)
+        if let syncKeys = keys as? SyncCapableKeyStore {
+            var accounts = presets.map { KeyAccount.languageModel($0.id) }
+            accounts += speechPresets.map { KeyAccount.speech($0.id) }
+            accounts.append(KeyAccount.languageModel(settings.languageModel.preset))
+            accounts.append(KeyAccount.speech(settings.speech.preset))
+            accounts.append(KeyAccount.speech)
+            syncKeys.migrateKeys(accounts: accounts, toSynchronizable: enabled)
+        }
+        if enabled {
+            pullFromICloud()
+            let now = Date()
+            defaults.set(now, forKey: ICloudSettingsSync.localTimestampDefaultsKey)
+            cloudSync?.push(settings, updatedAt: now)
+            iCloudLastSyncedAt = now
+        }
+        syncExperimentalKeyboardMicConfig()
+    }
+
+    /// Pulls and merges the latest remote iCloud KVS payload into local settings.
+    public func pullFromICloud() {
+        guard iCloudSyncEnabled, let remote = cloudSync?.readRemote() else { return }
+        let localTS = (defaults.object(forKey: ICloudSettingsSync.localTimestampDefaultsKey) as? Date) ?? .distantPast
+        let merged = ICloudSettingsSync.merge(local: settings, localUpdatedAt: localTS, remote: remote)
+        iCloudLastSyncedAt = remote.updatedAt
+        guard merged != settings else { return }
+        isApplyingCloudUpdate = true
+        settings = merged
+        isApplyingCloudUpdate = false
+        _ = try? settingsStore.save(settings)
+        defaults.set(max(localTS, remote.updatedAt), forKey: ICloudSettingsSync.localTimestampDefaultsKey)
+    }
+
     /// Turns the keyboard's session off and disables auto-ready on future
     /// foreground launches until the user enables it again.
     public func turnOffKeyboard() {
@@ -254,6 +375,13 @@ public final class AppModel: ObservableObject {
         pendingSave?.cancel()
         pendingSave = nil
         _ = try? settingsStore.save(settings) // kept in memory when the disk refuses; saved again on the next change
+        guard !isApplyingCloudUpdate else { return }
+        let now = Date()
+        defaults.set(now, forKey: ICloudSettingsSync.localTimestampDefaultsKey)
+        if iCloudSyncEnabled {
+            cloudSync?.push(settings, updatedAt: now)
+            iCloudLastSyncedAt = now
+        }
     }
 
     /// The text fields change the settings on every keystroke: the document

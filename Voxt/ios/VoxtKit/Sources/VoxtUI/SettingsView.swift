@@ -44,6 +44,10 @@ struct SettingsView: View {
         matches(L("Dictionary"), L("Snippets"), L("Terms"), L("Notes"))
     }
 
+    private var showICloudSection: Bool {
+        matches(L("iCloud sync"), "icloud", "keychain", "sync", "backup", "钥匙串", "同步", "备份", "云")
+    }
+
     private var showDeveloperSection: Bool {
         matches(L("Developer options"), "developer", "prompt", "streaming", "headstart", "开发者", "提示词")
     }
@@ -57,7 +61,7 @@ struct SettingsView: View {
     }
 
     private var hasAnyMatch: Bool {
-        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection || showDeveloperSection || showDiagnosticsSection || showAboutSection
+        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection || showICloudSection || showDeveloperSection || showDiagnosticsSection || showAboutSection
     }
 
     var body: some View {
@@ -237,6 +241,37 @@ struct SettingsView: View {
                         .buttonStyle(.voxt(.secondary, size: .compact))
                         .disabled(model.syncStatus == .syncing)
                     }
+                }
+            }
+
+            if showICloudSection {
+                Section {
+                    Toggle(
+                        isOn: Binding(
+                            get: { model.iCloudSyncEnabled },
+                            set: { model.setICloudSyncEnabled($0) }
+                        )
+                    ) {
+                        VoxtSettingRow(
+                            title: L("iCloud sync"),
+                            subtitle: model.iCloudSyncEnabled
+                                ? L("Keys via iCloud Keychain · settings via iCloud")
+                                : L("Stored only on this iPhone")
+                        )
+                    }
+                    .accessibilityIdentifier("settings.icloudSync")
+                } header: {
+                    VoxtSectionHeader(L("Sync & backup"))
+                        .textCase(nil)
+                } footer: {
+                    Text(
+                        model.iCloudSyncEnabled
+                            ? L("API keys sync end-to-end encrypted through iCloud Keychain. Model choices, dictionary, snippets, and prompt rules sync via iCloud across your iPhone and iPad.")
+                            : L("API keys and settings stay strictly on this iPhone and are not synced to iCloud.")
+                    )
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
 

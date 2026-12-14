@@ -4,11 +4,11 @@ import Foundation
 /// persisted so returning from iOS Settings resumes the exact step.
 public struct OnboardingProgress: Codable, Equatable, Sendable {
     public enum Step: Int, Codable, CaseIterable, Comparable, Sendable {
-        case welcome, addKeyboard, fullAccess, tryIt
+        case welcome, addKeyboard, fullAccess, connectAI, tryIt
 
         public static func < (a: Step, b: Step) -> Bool { a.rawValue < b.rawValue }
 
-        /// Parses a step name ("welcome", "addKeyboard", "fullAccess", "tryIt") for UI test launch overrides.
+        /// Parses a step name ("welcome", "addKeyboard", "fullAccess", "connectAI", "tryIt") for UI test launch overrides.
         public init?(name: String) {
             guard let step = Self.allCases.first(where: { "\($0)" == name }) else { return nil }
             self = step
@@ -86,6 +86,12 @@ public struct OnboardingProgress: Codable, Equatable, Sendable {
     /// Re-runs the keyboard setup steps from Settings → Voxt keyboard.
     public mutating func setUpAgain() {
         step = .addKeyboard
+        isDone = false
+    }
+
+    /// Jumps directly to a specific walkthrough step.
+    public mutating func goTo(_ target: Step) {
+        step = target
         isDone = false
     }
 }
