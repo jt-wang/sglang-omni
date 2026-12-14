@@ -51,8 +51,18 @@ public struct ICloudSettingsPayload: Codable, Equatable, Sendable {
     public var snippets: [Snippet]
     public var transcribeSystemPromptOverride: String
     public var translateSystemPromptOverride: String
+    /// Normalized lowercased term -> deletion timestamp (tombstone) so a term
+    /// deleted on one device is not resurrected by another device's older copy.
+    public var deletedTerms: [String: Date]?
+    /// Normalized lowercased snippet trigger -> deletion timestamp (tombstone).
+    public var deletedSnippets: [String: Date]?
 
-    public init(from settings: AppSettings, updatedAt: Date = Date()) {
+    public init(
+        from settings: AppSettings,
+        updatedAt: Date = Date(),
+        deletedTerms: [String: Date] = [:],
+        deletedSnippets: [String: Date] = [:]
+    ) {
         self.schemaVersion = 1
         self.updatedAt = updatedAt
         self.general = settings.general
@@ -65,15 +75,38 @@ public struct ICloudSettingsPayload: Codable, Equatable, Sendable {
         self.snippets = settings.snippets
         self.transcribeSystemPromptOverride = settings.developer.transcribeSystemPromptOverride
         self.translateSystemPromptOverride = settings.developer.translateSystemPromptOverride
+        self.deletedTerms = deletedTerms.isEmpty ? nil : deletedTerms
+        self.deletedSnippets = deletedSnippets.isEmpty ? nil : deletedSnippets
+    }
+}
+
+/// Result of merging local and remote iCloud settings, including combined tombstones.
+public struct ICloudMergeResult: Equatable, Sendable {
+    public var settings: AppSettings
+    public var deletedTerms: [String: Date]
+    public var deletedSnippets: [String: Date]
+
+    public init(
+        settings: AppSettings,
+        deletedTerms: [String: Date] = [:],
+        deletedSnippets: [String: Date] = [:]
+    ) {
+        self.settings = settings
+        self.deletedTerms = deletedTerms
+        self.deletedSnippets = deletedSnippets
     }
 }
 
 /// Coordinates non-secret settings sync with iCloud Key-Value Store using
-/// union-merge for dictionary terms & snippets and timestamp LWW for scalar preferences.
+/// tombstone-aware union-merge for dictionary terms & snippets and timestamp LWW for scalar preferences.
 public struct ICloudSettingsSync: Sendable {
     public static let payloadKey = "voxt.icloud.settings.v1"
     public static let enabledDefaultsKey = KeychainStore.syncPreferenceKey
     public static let localTimestampDefaultsKey = "voxt.icloud.localSettingsUpdatedAt"
+    public static let deletedTermsDefaultsKey = "voxt.icloud.deletedTerms"
+    public static let deletedSnippetsDefaultsKey = "voxt.icloud.deletedSnippets"
+    /// Tombstones older than 90 days are pruned to keep the KVS payload compact.
+    public static let tombstoneRetentionSeconds: TimeInterval = 90 * 24 * 3600
 
     private let backing: CloudKeyValueBacking
 
@@ -91,8 +124,20 @@ public struct ICloudSettingsSync: Sendable {
     }
 
     /// Writes the current non-secret settings snapshot to iCloud KVS.
-    public func push(_ settings: AppSettings, updatedAt: Date = Date()) {
-        let payload = ICloudSettingsPayload(from: settings, updatedAt: updatedAt)
+    public func push(
+        _ settings: AppSettings,
+        updatedAt: Date = Date(),
+        deletedTerms: [String: Date] = [:],
+        deletedSnippets: [String: Date] = [:]
+    ) {
+        let prunedTerms = Self.pruneTombstones(deletedTerms, now: updatedAt)
+        let prunedSnippets = Self.pruneTombstones(deletedSnippets, now: updatedAt)
+        let payload = ICloudSettingsPayload(
+            from: settings,
+            updatedAt: updatedAt,
+            deletedTerms: prunedTerms,
+            deletedSnippets: prunedSnippets
+        )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(payload) else { return }
@@ -100,17 +145,66 @@ public struct ICloudSettingsSync: Sendable {
         backing.synchronize()
     }
 
-    /// Merges remote iCloud settings into local settings:
-    /// - Dictionary terms and snippets are union-merged (never silently dropping items learned on another device).
-    /// - Scalar preferences use timestamp Last-Write-Wins, while preserving device-local state
-    ///   (keyboard background ready flag, diagnostics, and last-used feature).
+    /// Normalizes a term or trigger into a canonical tombstone/dedupe key.
+    public static func normalizedKey(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Updates a tombstone map after transitioning from `previousKeys` to `currentKeys`:
+    /// removed keys receive a `now` tombstone; present keys have any tombstone cleared.
+    public static func updatedTombstones(
+        existing: [String: Date],
+        previousKeys: Set<String>,
+        currentKeys: Set<String>,
+        now: Date = Date()
+    ) -> [String: Date] {
+        var next = pruneTombstones(existing, now: now)
+        for removed in previousKeys.subtracting(currentKeys) where !removed.isEmpty {
+            next[removed] = now
+        }
+        for present in currentKeys where !present.isEmpty {
+            next.removeValue(forKey: present)
+        }
+        return next
+    }
+
+    public static func pruneTombstones(_ map: [String: Date], now: Date = Date()) -> [String: Date] {
+        let cutoff = now.addingTimeInterval(-tombstoneRetentionSeconds)
+        return map.filter { !$0.key.isEmpty && $0.value >= cutoff }
+    }
+
+    /// Merges remote iCloud settings into local settings (convenience overload without tombstones).
     public static func merge(
         local: AppSettings,
         localUpdatedAt: Date,
         remote: ICloudSettingsPayload
     ) -> AppSettings {
+        mergeWithTombstones(
+            local: local,
+            localUpdatedAt: localUpdatedAt,
+            localDeletedTerms: [:],
+            localDeletedSnippets: [:],
+            remote: remote
+        ).settings
+    }
+
+    /// Merges remote iCloud settings into local settings with deletion tombstones:
+    /// - Dictionary terms and snippets are union-merged, respecting newer tombstones so
+    ///   deletions propagate cleanly across devices without resurrection.
+    /// - Scalar preferences use timestamp Last-Write-Wins, while preserving device-local state
+    ///   (keyboard background ready flag, diagnostics, and last-used feature).
+    public static func mergeWithTombstones(
+        local: AppSettings,
+        localUpdatedAt: Date,
+        localDeletedTerms: [String: Date],
+        localDeletedSnippets: [String: Date],
+        remote: ICloudSettingsPayload,
+        now: Date = Date()
+    ) -> ICloudMergeResult {
         var merged = local
         let remoteWinsScalars = remote.updatedAt > localUpdatedAt
+        let remoteDeletedTerms = remote.deletedTerms ?? [:]
+        let remoteDeletedSnippets = remote.deletedSnippets ?? [:]
 
         if remoteWinsScalars {
             merged.general = remote.general
@@ -133,23 +227,94 @@ public struct ICloudSettingsSync: Sendable {
             }
         }
 
+        let liveLocalTerms = local.dictionary.terms.filter { term in
+            let key = normalizedKey(term.term)
+            guard !key.isEmpty else { return false }
+            if let deletedAt = remoteDeletedTerms[key], deletedAt > localUpdatedAt {
+                return false
+            }
+            return true
+        }
+        let liveRemoteTerms = remote.dictionary.terms.filter { term in
+            let key = normalizedKey(term.term)
+            guard !key.isEmpty else { return false }
+            if let deletedAt = localDeletedTerms[key], deletedAt > remote.updatedAt {
+                return false
+            }
+            return true
+        }
         merged.dictionary.terms = unionTerms(
-            primary: remoteWinsScalars ? remote.dictionary.terms : local.dictionary.terms,
-            secondary: remoteWinsScalars ? local.dictionary.terms : remote.dictionary.terms
-        )
-        merged.snippets = unionSnippets(
-            primary: remoteWinsScalars ? remote.snippets : local.snippets,
-            secondary: remoteWinsScalars ? local.snippets : remote.snippets
+            primary: remoteWinsScalars ? liveRemoteTerms : liveLocalTerms,
+            secondary: remoteWinsScalars ? liveLocalTerms : liveRemoteTerms
         )
 
-        return merged
+        let liveLocalSnippets = local.snippets.filter { snippet in
+            let key = normalizedKey(snippet.trigger)
+            if !key.isEmpty, let deletedAt = remoteDeletedSnippets[key], deletedAt > localUpdatedAt {
+                return false
+            }
+            return true
+        }
+        let liveRemoteSnippets = remote.snippets.filter { snippet in
+            let key = normalizedKey(snippet.trigger)
+            if !key.isEmpty, let deletedAt = localDeletedSnippets[key], deletedAt > remote.updatedAt {
+                return false
+            }
+            return true
+        }
+        merged.snippets = unionSnippets(
+            primary: remoteWinsScalars ? liveRemoteSnippets : liveLocalSnippets,
+            secondary: remoteWinsScalars ? liveLocalSnippets : liveRemoteSnippets
+        )
+
+        let survivingTermKeys = Set(merged.dictionary.terms.map { normalizedKey($0.term) })
+        let survivingSnippetKeys = Set(merged.snippets.map { normalizedKey($0.trigger) })
+
+        let combinedTermTombstones = combineTombstones(
+            localDeletedTerms,
+            remoteDeletedTerms,
+            excluding: survivingTermKeys,
+            now: now
+        )
+        let combinedSnippetTombstones = combineTombstones(
+            localDeletedSnippets,
+            remoteDeletedSnippets,
+            excluding: survivingSnippetKeys,
+            now: now
+        )
+
+        return ICloudMergeResult(
+            settings: merged,
+            deletedTerms: combinedTermTombstones,
+            deletedSnippets: combinedSnippetTombstones
+        )
+    }
+
+    private static func combineTombstones(
+        _ a: [String: Date],
+        _ b: [String: Date],
+        excluding liveKeys: Set<String>,
+        now: Date
+    ) -> [String: Date] {
+        var out = a
+        for (k, v) in b {
+            if let prev = out[k] {
+                out[k] = max(prev, v)
+            } else {
+                out[k] = v
+            }
+        }
+        for k in liveKeys {
+            out.removeValue(forKey: k)
+        }
+        return pruneTombstones(out, now: now)
     }
 
     private static func unionTerms(primary: [Term], secondary: [Term]) -> [Term] {
         var out = primary
-        var seen = Set(primary.map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var seen = Set(primary.map { normalizedKey($0.term) })
         for item in secondary {
-            let key = item.term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let key = normalizedKey(item.term)
             guard !key.isEmpty, !seen.contains(key) else { continue }
             seen.insert(key)
             out.append(item)
@@ -160,9 +325,9 @@ public struct ICloudSettingsSync: Sendable {
     private static func unionSnippets(primary: [Snippet], secondary: [Snippet]) -> [Snippet] {
         var out = primary
         var seenIDs = Set(primary.map(\.id))
-        var seenTriggers = Set(primary.map { $0.trigger.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var seenTriggers = Set(primary.map { normalizedKey($0.trigger) })
         for item in secondary {
-            let triggerKey = item.trigger.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let triggerKey = normalizedKey(item.trigger)
             guard !seenIDs.contains(item.id), (triggerKey.isEmpty || !seenTriggers.contains(triggerKey)) else { continue }
             seenIDs.insert(item.id)
             if !triggerKey.isEmpty { seenTriggers.insert(triggerKey) }

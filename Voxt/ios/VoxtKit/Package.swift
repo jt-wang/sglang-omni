@@ -26,6 +26,7 @@ let package = Package(
             linkerSettings: [
                 .linkedLibrary("voxtcore"),
                 .linkedLibrary("resolv"),
+                .linkedLibrary("sqlite3", .when(platforms: [.iOS])),
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("Security"),
                 .unsafeFlags(["-L", macLibraries], .when(platforms: [.macOS])),

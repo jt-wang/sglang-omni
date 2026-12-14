@@ -45,6 +45,11 @@ public protocol CoreService: Sendable {
     func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult
     func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult
     func composePrompts(_ request: ComposePromptsRequest) async throws -> ComposePromptsResult
+    /// Reads the library file at path (ios/voxtcore/library.go); a file
+    /// snippet whose trigger is one of snippets' to dictation takes its spelling.
+    func readLibrary(at path: String, snippets: [Snippet]) async throws -> Library
+    /// Writes library as a library file at path.
+    func writeLibrary(_ library: Library, to path: String) async throws
 }
 
 public extension CoreService {
@@ -74,6 +79,14 @@ public extension CoreService {
 
     func composePrompts(_ request: ComposePromptsRequest) async throws -> ComposePromptsResult {
         ComposePromptsResult()
+    }
+
+    func readLibrary(at path: String, snippets: [Snippet]) async throws -> Library {
+        throw CoreError(code: CoreError.config, message: "library files not supported")
+    }
+
+    func writeLibrary(_ library: Library, to path: String) async throws {
+        throw CoreError(code: CoreError.config, message: "library files not supported")
     }
 }
 
@@ -139,6 +152,26 @@ public struct VoxtCore: CoreService {
     public func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
         try await call("audio.clean", request)
     }
+
+    public func readLibrary(at path: String, snippets: [Snippet]) async throws -> Library {
+        try await call("library.read", LibraryPath(path: path, snippets: snippets))
+    }
+
+    public func writeLibrary(_ library: Library, to path: String) async throws {
+        let _: Done = try await call("library.write", LibraryWrite(path: path, library: library))
+    }
+
+    struct LibraryPath: Encodable {
+        var path: String
+        var snippets: [Snippet]
+    }
+
+    struct LibraryWrite: Encodable {
+        var path: String
+        var library: Library
+    }
+
+    struct Done: Decodable {}
 
     struct Empty: Encodable {}
 

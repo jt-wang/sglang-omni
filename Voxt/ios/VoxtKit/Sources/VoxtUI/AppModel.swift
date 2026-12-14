@@ -36,6 +36,28 @@ public final class AppModel: ObservableObject {
             if settings.dictionary != oldValue.dictionary {
                 syncKnownDictionaryTerms()
             }
+            if !isApplyingCloudUpdate {
+                if settings.dictionary.terms != oldValue.dictionary.terms {
+                    let prev = Set(oldValue.dictionary.terms.map { ICloudSettingsSync.normalizedKey($0.term) })
+                    let curr = Set(settings.dictionary.terms.map { ICloudSettingsSync.normalizedKey($0.term) })
+                    deletedTermTombstones = ICloudSettingsSync.updatedTombstones(
+                        existing: deletedTermTombstones,
+                        previousKeys: prev,
+                        currentKeys: curr
+                    )
+                    Self.saveTombstones(deletedTermTombstones, to: defaults, key: ICloudSettingsSync.deletedTermsDefaultsKey)
+                }
+                if settings.snippets != oldValue.snippets {
+                    let prev = Set(oldValue.snippets.map { ICloudSettingsSync.normalizedKey($0.trigger) })
+                    let curr = Set(settings.snippets.map { ICloudSettingsSync.normalizedKey($0.trigger) })
+                    deletedSnippetTombstones = ICloudSettingsSync.updatedTombstones(
+                        existing: deletedSnippetTombstones,
+                        previousKeys: prev,
+                        currentKeys: curr
+                    )
+                    Self.saveTombstones(deletedSnippetTombstones, to: defaults, key: ICloudSettingsSync.deletedSnippetsDefaultsKey)
+                }
+            }
             syncExperimentalKeyboardMicConfig()
             scheduleSave()
         }
@@ -57,6 +79,18 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var iCloudLastSyncedAt: Date?
     /// True when settings or an API key were restored automatically from iCloud on launch.
     @Published public private(set) var restoredFromICloud = false
+    /// Pending `.voxtlibrary` file waiting for user confirmation in `LibraryImportSheet`.
+    @Published public var pendingLibrary: Library?
+    /// Filename of the pending `.voxtlibrary` file (e.g., `Voxt-Mac-settings.voxtlibrary`).
+    @Published public var pendingLibraryFilename: String?
+    /// Presents the system `.voxtlibrary` file picker (from Settings or Onboarding).
+    @Published public var choosingLibrary = false
+    /// Result or error message shown after opening/importing a `.voxtlibrary` file.
+    @Published public var libraryMessage: String?
+    /// True while a `.voxtlibrary` file is being exported.
+    @Published public private(set) var exportingLibrary = false
+    /// True while a `.voxtlibrary` file is being read.
+    @Published public private(set) var readingLibrary = false
     /// Shown briefly when woken from the keyboard extension so the user knows to swipe back.
     @Published public var keyboardJustWoken = false
     /// Shown when waking the keyboard failed instead of falsely reporting ready.
@@ -79,6 +113,9 @@ public final class AppModel: ObservableObject {
     private let microphoneAllowedClosure: @Sendable () async -> Bool
     private var iCloudObserver: NSObjectProtocol?
     private var isApplyingCloudUpdate = false
+    private var deletedTermTombstones: [String: Date] = [:]
+    private var deletedSnippetTombstones: [String: Date] = [:]
+    private var readingLibraryTask: Task<Void, Never>?
     private let settingsStore: SettingsStore
     private let historyStore: HistoryStore
     private let defaults: UserDefaults
@@ -110,18 +147,32 @@ public final class AppModel: ObservableObject {
         takes = TakeStore(directory: directory.appendingPathComponent("Takes", isDirectory: true))
         takes.recover()
         var loaded = settingsStore.load()
+        var termTombstones = Self.loadTombstones(from: defaults, key: ICloudSettingsSync.deletedTermsDefaultsKey)
+        var snippetTombstones = Self.loadTombstones(from: defaults, key: ICloudSettingsSync.deletedSnippetsDefaultsKey)
         var restoredCloud = false
         if syncOn, let remote = cloudSync?.readRemote() {
             let localTS = (defaults.object(forKey: ICloudSettingsSync.localTimestampDefaultsKey) as? Date) ?? .distantPast
-            let merged = ICloudSettingsSync.merge(local: loaded, localUpdatedAt: localTS, remote: remote)
-            if merged != loaded {
-                loaded = merged
+            let result = ICloudSettingsSync.mergeWithTombstones(
+                local: loaded,
+                localUpdatedAt: localTS,
+                localDeletedTerms: termTombstones,
+                localDeletedSnippets: snippetTombstones,
+                remote: remote
+            )
+            termTombstones = result.deletedTerms
+            snippetTombstones = result.deletedSnippets
+            Self.saveTombstones(termTombstones, to: defaults, key: ICloudSettingsSync.deletedTermsDefaultsKey)
+            Self.saveTombstones(snippetTombstones, to: defaults, key: ICloudSettingsSync.deletedSnippetsDefaultsKey)
+            if result.settings != loaded {
+                loaded = result.settings
                 _ = try? settingsStore.save(loaded)
                 defaults.set(max(localTS, remote.updatedAt), forKey: ICloudSettingsSync.localTimestampDefaultsKey)
                 restoredCloud = true
             }
             self.iCloudLastSyncedAt = remote.updatedAt
         }
+        self.deletedTermTombstones = termTombstones
+        self.deletedSnippetTombstones = snippetTombstones
         UILanguage.current = loaded.general.language
         DiagnosticsLog.shared.setConfig(loaded.diagnostics)
         try? channel?.setDiagnosticsEnabled(loaded.diagnostics.enabled)
@@ -342,7 +393,12 @@ public final class AppModel: ObservableObject {
             pullFromICloud()
             let now = Date()
             defaults.set(now, forKey: ICloudSettingsSync.localTimestampDefaultsKey)
-            cloudSync?.push(settings, updatedAt: now)
+            cloudSync?.push(
+                settings,
+                updatedAt: now,
+                deletedTerms: deletedTermTombstones,
+                deletedSnippets: deletedSnippetTombstones
+            )
             iCloudLastSyncedAt = now
         }
         syncExperimentalKeyboardMicConfig()
@@ -352,11 +408,21 @@ public final class AppModel: ObservableObject {
     public func pullFromICloud() {
         guard iCloudSyncEnabled, let remote = cloudSync?.readRemote() else { return }
         let localTS = (defaults.object(forKey: ICloudSettingsSync.localTimestampDefaultsKey) as? Date) ?? .distantPast
-        let merged = ICloudSettingsSync.merge(local: settings, localUpdatedAt: localTS, remote: remote)
+        let result = ICloudSettingsSync.mergeWithTombstones(
+            local: settings,
+            localUpdatedAt: localTS,
+            localDeletedTerms: deletedTermTombstones,
+            localDeletedSnippets: deletedSnippetTombstones,
+            remote: remote
+        )
+        deletedTermTombstones = result.deletedTerms
+        deletedSnippetTombstones = result.deletedSnippets
+        Self.saveTombstones(deletedTermTombstones, to: defaults, key: ICloudSettingsSync.deletedTermsDefaultsKey)
+        Self.saveTombstones(deletedSnippetTombstones, to: defaults, key: ICloudSettingsSync.deletedSnippetsDefaultsKey)
         iCloudLastSyncedAt = remote.updatedAt
-        guard merged != settings else { return }
+        guard result.settings != settings else { return }
         isApplyingCloudUpdate = true
-        settings = merged
+        settings = result.settings
         isApplyingCloudUpdate = false
         _ = try? settingsStore.save(settings)
         defaults.set(max(localTS, remote.updatedAt), forKey: ICloudSettingsSync.localTimestampDefaultsKey)
@@ -379,9 +445,32 @@ public final class AppModel: ObservableObject {
         let now = Date()
         defaults.set(now, forKey: ICloudSettingsSync.localTimestampDefaultsKey)
         if iCloudSyncEnabled {
-            cloudSync?.push(settings, updatedAt: now)
+            cloudSync?.push(
+                settings,
+                updatedAt: now,
+                deletedTerms: deletedTermTombstones,
+                deletedSnippets: deletedSnippetTombstones
+            )
             iCloudLastSyncedAt = now
         }
+    }
+
+    private static func loadTombstones(from defaults: UserDefaults, key: String) -> [String: Date] {
+        guard let raw = defaults.dictionary(forKey: key) as? [String: Double] else { return [:] }
+        var out: [String: Date] = [:]
+        for (k, ts) in raw {
+            out[k] = Date(timeIntervalSince1970: ts)
+        }
+        return ICloudSettingsSync.pruneTombstones(out)
+    }
+
+    private static func saveTombstones(_ map: [String: Date], to defaults: UserDefaults, key: String) {
+        let pruned = ICloudSettingsSync.pruneTombstones(map)
+        var raw: [String: Double] = [:]
+        for (k, date) in pruned {
+            raw[k] = date.timeIntervalSince1970
+        }
+        defaults.set(raw, forKey: key)
     }
 
     /// The text fields change the settings on every keystroke: the document
@@ -1008,5 +1097,265 @@ public final class AppModel: ObservableObject {
         } catch {
             return (error as? KeychainError)?.status ?? errSecParam
         }
+    }
+
+    // MARK: - Bidirectional Library Transfer (.voxtlibrary)
+
+    /// Structured preview data for `LibraryImportSheet`.
+    public struct LibraryPreview: Equatable, Sendable {
+        public var languageModelName: String?
+        public var languageModelDetail: String?
+        public var languageModelSkippedNote: String?
+        public var speechName: String?
+        public var speechDetail: String?
+        public var speechSkippedNote: String?
+        public var termCount: Int
+        public var snippetCount: Int
+        public var totalKeysInFile: Int
+        public var newKeysCount: Int
+        public var existingKeysPreservedCount: Int
+        public var protectedEndpointCount: Int
+    }
+
+    /// Reads a `.voxtlibrary` file from AirDrop, Files, or the import button.
+    /// Copies into a scratch directory so read-only security-scoped URLs work cleanly,
+    /// and cleans up any iOS `Documents/Inbox` copy so plaintext API keys don't linger.
+    func readLibraryFile(_ url: URL) async throws -> Library {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            Self.cleanupInboxCopyIfNeeded(url)
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let copy = dir.appendingPathComponent("import.voxtlibrary")
+        try FileManager.default.copyItem(at: url, to: copy)
+        return try await core.readLibrary(at: copy.path, snippets: settings.snippets)
+    }
+
+    /// Removes temporary files iOS places inside `<App>/Documents/Inbox` when a `.voxtlibrary`
+    /// arrives via AirDrop or "Open In". Never touches files outside the app's own Inbox.
+    static func cleanupInboxCopyIfNeeded(_ url: URL) {
+        guard url.isFileURL else { return }
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let inbox = docs.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL.path
+        let candidate = url.standardizedFileURL.path
+        if candidate.hasPrefix(inbox + "/") {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Opens a `.voxtlibrary` file and queues it for user confirmation in `LibraryImportSheet`.
+    public func openLibrary(_ url: URL) {
+        readingLibraryTask?.cancel()
+        readingLibrary = true
+        let filename = url.lastPathComponent
+        readingLibraryTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.readingLibrary = false }
+            await self.loadCatalogues()
+            do {
+                let library = try await self.readLibraryFile(url)
+                guard !Task.isCancelled else { return }
+                self.pendingLibraryFilename = filename
+                self.pendingLibrary = library
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.libraryMessage = L("Could not import the settings: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    /// Builds a structured preview of what importing `library` will change on this device.
+    public func libraryPreview(for library: Library) -> LibraryPreview {
+        var previewSettings = settings
+        _ = previewSettings.apply(library, hasKey: hasKey)
+
+        var llmName: String?
+        var llmDetail: String?
+        var llmSkipped: String?
+        var protectedEndpoints = 0
+
+        if let m = library.languageModel {
+            llmName = presets.first { $0.id == m.preset }?.name ?? m.preset
+            let endpoint = previewSettings.languageModel.baseURL
+            let incomingBaseURL = m.baseURL ?? ""
+            if !incomingBaseURL.isEmpty && endpoint != incomingBaseURL {
+                protectedEndpoints += 1
+            }
+            let addr = endpoint.isEmpty ? L("default address") : endpoint
+            let modelName = m.model ?? ""
+            llmDetail = modelName.isEmpty ? addr : "\(modelName) · \(addr)"
+        } else if let skipped = library.skipped {
+            if skipped.contains(Library.signInLanguageModel) {
+                llmSkipped = L("Mac uses sign-in LLM (kept your current model)")
+            } else if skipped.contains(Library.localLanguageModel) {
+                llmSkipped = L("Mac uses a local model (kept your current model)")
+            }
+        }
+
+        var speechName: String?
+        var speechDetail: String?
+        var speechSkipped: String?
+        if let s = library.speech {
+            speechName = speechPresets.first { $0.id == s.preset }?.name ?? s.preset
+            let endpoint = previewSettings.speech.endpoint
+            let incomingEndpoint = s.endpoint ?? ""
+            if !incomingEndpoint.isEmpty && endpoint != incomingEndpoint {
+                protectedEndpoints += 1
+            }
+            let addr = endpoint.isEmpty ? L("default address") : endpoint
+            let modelName = s.model ?? ""
+            speechDetail = modelName.isEmpty ? addr : "\(modelName) · \(addr)"
+        } else if library.skipped?.contains(Library.localSpeechModel) == true {
+            speechSkipped = L("Mac uses an on-device speech model (kept your current setting)")
+        }
+
+        let allowedAccounts = Set(Self.libraryAccounts(previewSettings))
+        let fileKeys = (library.keys ?? [:]).filter { !$0.value.isEmpty && allowedAccounts.contains($0.key) }
+        let newKeys = fileKeys.filter { !hasKey($0.key) }.count
+        let preservedKeys = fileKeys.count - newKeys
+
+        return LibraryPreview(
+            languageModelName: llmName,
+            languageModelDetail: llmDetail,
+            languageModelSkippedNote: llmSkipped,
+            speechName: speechName,
+            speechDetail: speechDetail,
+            speechSkippedNote: speechSkipped,
+            termCount: library.dictionary.terms?.count ?? 0,
+            snippetCount: library.snippets?.count ?? 0,
+            totalKeysInFile: fileKeys.count,
+            newKeysCount: newKeys,
+            existingKeysPreservedCount: preservedKeys,
+            protectedEndpointCount: protectedEndpoints
+        )
+    }
+
+    /// Applies `library`'s settings, dictionary, snippets, and any new API keys.
+    /// Imported keys automatically flow into iCloud Keychain when iCloud sync is enabled,
+    /// and merged settings push to iCloud KVS immediately.
+    @discardableResult
+    public func applyLibrary(_ library: Library) throws -> LibraryImport {
+        var next = settings
+        var result = next.apply(library, hasKey: hasKey)
+        pendingSave?.cancel()
+        pendingSave = nil
+        try settingsStore.save(next)
+        settings = next
+        // Imported terms/snippets clear any local deletion tombstones so iCloud keeps them.
+        for term in next.dictionary.terms {
+            deletedTermTombstones.removeValue(forKey: ICloudSettingsSync.normalizedKey(term.term))
+        }
+        for snippet in next.snippets {
+            deletedSnippetTombstones.removeValue(forKey: ICloudSettingsSync.normalizedKey(snippet.trigger))
+        }
+        Self.saveTombstones(deletedTermTombstones, to: defaults, key: ICloudSettingsSync.deletedTermsDefaultsKey)
+        Self.saveTombstones(deletedSnippetTombstones, to: defaults, key: ICloudSettingsSync.deletedSnippetsDefaultsKey)
+
+        for (account, key) in (library.keys ?? [:]).sorted(by: { $0.key < $1.key })
+        where !key.isEmpty && !hasKey(account) && Self.libraryAccounts(next).contains(account) {
+            do {
+                try keys.setKey(key, for: account)
+                result.keys += 1
+            } catch {
+                result.keyError = result.keyError ?? error.localizedDescription
+            }
+        }
+        saveNow()
+        syncKnownDictionaryTerms()
+        syncExperimentalKeyboardMicConfig()
+        objectWillChange.send()
+        return result
+    }
+
+    /// Confirms and applies the pending `.voxtlibrary` file.
+    public func confirmLibrary() {
+        guard let library = pendingLibrary else { return }
+        pendingLibrary = nil
+        pendingLibraryFilename = nil
+        do {
+            let result = try applyLibrary(library)
+            libraryMessage = libraryImportSummary(result)
+        } catch {
+            libraryMessage = L("Could not save the imported settings: %@", error.localizedDescription)
+        }
+    }
+
+    /// Dismisses the pending `.voxtlibrary` import without making changes.
+    public func cancelLibrary() {
+        pendingLibrary = nil
+        pendingLibraryFilename = nil
+    }
+
+    /// Exports this device's settings, dictionary, snippets (and optionally API keys) as a
+    /// `.voxtlibrary` file that can set up Voxt on a Mac or another iPhone.
+    public func exportLibrary(includeKeys: Bool = false) async throws -> URL {
+        guard !exportingLibrary else {
+            throw CoreError(code: CoreError.config, message: L("An export is already running."))
+        }
+        exportingLibrary = true
+        defer { exportingLibrary = false }
+        Self.removeExports()
+        let dir = Self.exportDirectory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let day = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
+        let url = dir.appendingPathComponent("Voxt-iPhone-settings-\(day).voxtlibrary")
+        var library = settings.library
+        if includeKeys {
+            library.keys = Dictionary(
+                uniqueKeysWithValues: Self.libraryAccounts(settings).compactMap { account in
+                    keys.key(account).flatMap { $0.isEmpty ? nil : (account, $0) }
+                }
+            )
+        }
+        try await core.writeLibrary(library, to: url.path)
+        return url
+    }
+
+    static let exportDirectory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("export", isDirectory: true)
+
+    /// Deletes any temporary `.voxtlibrary` exports so plaintext API keys never linger on disk.
+    public static func removeExports() {
+        try? FileManager.default.removeItem(at: exportDirectory)
+    }
+
+    /// Keychain accounts for the services currently configured in `s`.
+    static func libraryAccounts(_ s: AppSettings) -> [String] {
+        var accounts = [KeyAccount.languageModel(s.languageModel.preset)]
+        if s.speech.engine == .remote {
+            accounts.append(KeyAccount.speech(s.speech.preset))
+        }
+        return accounts
+    }
+
+    private func hasKey(_ account: String) -> Bool {
+        !(keys.key(account) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func libraryImportSummary(_ result: LibraryImport) -> String {
+        var lines = [L("Imported settings: %d dictionary terms and %d snippets updated.", result.terms, result.snippets)]
+        if result.keys > 0 {
+            if iCloudSyncEnabled {
+                lines.append(L("Saved %d API key(s) to iCloud Keychain. Delete the exported file on your other device when done.", result.keys))
+            } else {
+                lines.append(L("Saved %d API key(s) to this iPhone's Keychain. Delete the exported file on your other device when done.", result.keys))
+            }
+        } else if let preset = result.languageModel, !hasKey(KeyAccount.languageModel(preset)) {
+            let name = presets.first { $0.id == preset }?.name ?? preset
+            lines.append(L("Enter your %@ API key in Settings to start using it.", name))
+        }
+        if result.keptSpeech {
+            lines.append(L("Your speech recognition setting stayed as-is because the Mac used an on-device model."))
+        }
+        if result.keptLanguageModel {
+            lines.append(L("Your language model stayed as-is because the Mac used a sign-in model."))
+        }
+        if let keyError = result.keyError {
+            lines.append(L("Could not save an API key in Keychain: %@", keyError))
+        }
+        return lines.joined(separator: "\n\n")
     }
 }

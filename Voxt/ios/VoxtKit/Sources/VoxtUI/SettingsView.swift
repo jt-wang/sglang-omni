@@ -10,6 +10,9 @@ struct SettingsView: View {
     @State private var search = ""
     @State private var showDictionary = false
     @State private var copiedVersion = false
+    @State private var includeExportKeys = false
+    @State private var exportedLibraryURL: URL?
+    @State private var exportLibraryError: String?
     @State private var versionTapCount = 0
     @State private var lastVersionTap = Date.distantPast
     @State private var developerUnlockedNotice = false
@@ -45,7 +48,13 @@ struct SettingsView: View {
     }
 
     private var showICloudSection: Bool {
-        matches(L("iCloud sync"), "icloud", "keychain", "sync", "backup", "钥匙串", "同步", "备份", "云")
+        matches(
+            L("iCloud sync"),
+            L("Import settings…"),
+            L("Export & share settings…"),
+            "icloud", "keychain", "sync", "backup", "mac", "airdrop", "import", "export", "library",
+            "钥匙串", "同步", "备份", "云", "电脑", "导入", "导出", "迁移"
+        )
     }
 
     private var showDeveloperSection: Bool {
@@ -260,14 +269,88 @@ struct SettingsView: View {
                         )
                     }
                     .accessibilityIdentifier("settings.icloudSync")
+
+                    Button {
+                        model.choosingLibrary = true
+                    } label: {
+                        HStack {
+                            VoxtSettingRow(
+                                title: L("Import settings…"),
+                                subtitle: L("From Mac or another iPhone (.voxtlibrary)")
+                            )
+                            Spacer()
+                            if model.readingLibrary {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "square.and.arrow.down")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.readingLibrary)
+                    .accessibilityIdentifier("settings.library.import")
+
+                    Button {
+                        exportLibraryError = nil
+                        Task {
+                            do {
+                                exportedLibraryURL = try await model.exportLibrary(includeKeys: includeExportKeys)
+                            } catch {
+                                exportLibraryError = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            VoxtSettingRow(
+                                title: L("Export & share settings…"),
+                                subtitle: L("Set up Mac or back up as .voxtlibrary")
+                            )
+                            Spacer()
+                            if model.exportingLibrary {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.exportingLibrary)
+                    .accessibilityIdentifier("settings.library.export")
+
+                    Toggle(isOn: $includeExportKeys) {
+                        VoxtSettingRow(
+                            title: L("Include API keys in export"),
+                            subtitle: L("Off by default; resets after sharing")
+                        )
+                    }
+                    .disabled(model.exportingLibrary)
+                    .accessibilityIdentifier("settings.library.keys")
+
+                    if includeExportKeys {
+                        Text(L("The exported file will hold your API keys in plain text. Send it only to your own devices via AirDrop, and delete it once imported."))
+                            .voxtText(.footnote)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let exportLibraryError {
+                        Text(L("Could not export the settings: %@", exportLibraryError))
+                            .voxtText(.footnote)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 } header: {
                     VoxtSectionHeader(L("Sync & backup"))
                         .textCase(nil)
                 } footer: {
                     Text(
                         model.iCloudSyncEnabled
-                            ? L("API keys sync end-to-end encrypted through iCloud Keychain. Model choices, dictionary, snippets, and prompt rules sync via iCloud across your iPhone and iPad.")
-                            : L("API keys and settings stay strictly on this iPhone and are not synced to iCloud.")
+                            ? L("API keys sync end-to-end encrypted through iCloud Keychain, and settings sync via iCloud across your iPhone and iPad. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup.")
+                            : L("API keys and settings stay strictly on this iPhone. Use .voxtlibrary files to transfer settings both ways with Voxt on Mac (Settings → Storage) or keep a local backup.")
                     )
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
@@ -365,6 +448,26 @@ struct SettingsView: View {
         .voxtGroupedSurface()
         .searchable(text: $search, prompt: L("Search settings"))
         .navigationTitle(L("Settings"))
+        .onDisappear { AppModel.removeExports() }
+        #if os(iOS)
+        .sheet(isPresented: Binding(
+            get: { exportedLibraryURL != nil },
+            set: { if !$0 {
+                exportedLibraryURL = nil
+                includeExportKeys = false
+                AppModel.removeExports()
+            } }
+        )) {
+            if let url = exportedLibraryURL {
+                LibraryShareSheet(url: url) {
+                    exportedLibraryURL = nil
+                    includeExportKeys = false
+                    AppModel.removeExports()
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
+        #endif
     }
 
     private var llmRowValue: String {

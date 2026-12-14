@@ -410,11 +410,24 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
     // MARK: - Shared Keychain Reader
 
+    /// Reads an API key from the shared Keychain access group, checking both
+    /// iCloud Keychain (`kSecAttrSynchronizable = true`, used when iCloud sync is on)
+    /// and device-only items (`kSecAttrSynchronizable = false`).
+    /// Without `kSecAttrSynchronizable`, `SecItemCopyMatching` only searches
+    /// non-synchronizable items and misses keys migrated to iCloud Keychain.
     private static func readKeychainKey(account: String) -> String? {
+        if let synced = readKeychainKey(account: account, synchronizable: true) {
+            return synced
+        }
+        return readKeychainKey(account: account, synchronizable: false)
+    }
+
+    private static func readKeychainKey(account: String, synchronizable: Bool) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "Voxt",
             kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: synchronizable ? kCFBooleanTrue! : kCFBooleanFalse!,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]

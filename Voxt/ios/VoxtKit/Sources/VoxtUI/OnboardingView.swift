@@ -563,6 +563,26 @@ private struct ConnectAIStep: View {
                         }
                     }
                 }
+
+                VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
+                    HStack(spacing: VoxtSpacing.sp3) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("Already use Voxt on Mac?"))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                            Text(L("Import a .voxtlibrary file exported from Mac Settings → Storage."))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        Button(L("Import")) {
+                            model.choosingLibrary = true
+                        }
+                        .buttonStyle(.voxt(.secondary, size: .compact))
+                        .accessibilityIdentifier("onboarding.importLibrary")
+                    }
+                }
             }
         }
         .task {

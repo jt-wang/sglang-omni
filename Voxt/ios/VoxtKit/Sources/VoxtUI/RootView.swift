@@ -66,9 +66,42 @@ public struct RootView: View {
             if DictationChannel.isHistory(url) {
                 model.reloadHistory()
                 tab = 1
+            } else if url.isFileURL {
+                model.openLibrary(url)
             }
         }
-        .task { await model.loadCatalogues() }
+        .fileImporter(isPresented: $model.choosingLibrary, allowedContentTypes: [.voxtLibrary]) { result in
+            switch result {
+            case .success(let url):
+                model.openLibrary(url)
+            case .failure(let error):
+                model.libraryMessage = L("Could not import the settings: %@", error.localizedDescription)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { model.pendingLibrary != nil },
+            set: { if !$0 { model.cancelLibrary() } }
+        )) {
+            if let library = model.pendingLibrary {
+                LibraryImportSheet(
+                    model: model,
+                    library: library,
+                    filename: model.pendingLibraryFilename
+                )
+            }
+        }
+        .alert(L("Settings"), isPresented: Binding(
+            get: { model.libraryMessage != nil },
+            set: { if !$0 { model.libraryMessage = nil } }
+        )) {
+            Button(L("OK"), role: .cancel) { model.libraryMessage = nil }
+        } message: {
+            Text(model.libraryMessage ?? "")
+        }
+        .task {
+            AppModel.removeExports()
+            await model.loadCatalogues()
+        }
     }
 }
 

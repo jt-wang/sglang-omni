@@ -164,4 +164,79 @@ private final class RecordingSyncKeyStore: SyncCapableKeyStore, @unchecked Senda
         #expect(keys.migrations.last?.synchronizable == true)
         #expect(cloudSync.readRemote()?.translate.targetLanguage == "de")
     }
+
+    @Test func mergeWithTombstonesPreventsDeletedTermsAndSnippetsFromResurrecting() {
+        let t1 = Date(timeIntervalSince1970: 1_797_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_797_001_000)
+        let t3 = Date(timeIntervalSince1970: 1_797_002_000)
+
+        var local = AppSettings()
+        local.dictionary.terms = [Term(term: "KeepMe"), Term(term: "DeletedOnRemote")]
+        local.snippets = [Snippet(trigger: "keep", text: "ok"), Snippet(trigger: "gone", text: "bye")]
+
+        var remoteSettings = AppSettings()
+        remoteSettings.dictionary.terms = [Term(term: "KeepMe"), Term(term: "DeletedLocally")]
+        remoteSettings.snippets = [Snippet(trigger: "keep", text: "ok"), Snippet(trigger: "localgone", text: "bye")]
+
+        // Remote deleted "deletedonremote" and "gone" at t2 (> local's t1).
+        let remote = ICloudSettingsPayload(
+            from: remoteSettings,
+            updatedAt: t2,
+            deletedTerms: ["deletedonremote": t2],
+            deletedSnippets: ["gone": t2]
+        )
+
+        // Local deleted "deletedlocally" and "localgone" at t3 (> remote's t2).
+        let merged = ICloudSettingsSync.mergeWithTombstones(
+            local: local,
+            localUpdatedAt: t1,
+            localDeletedTerms: ["deletedlocally": t3],
+            localDeletedSnippets: ["localgone": t3],
+            remote: remote,
+            now: t3
+        )
+
+        #expect(merged.settings.dictionary.terms.map(\.term) == ["KeepMe"])
+        #expect(merged.settings.snippets.map(\.trigger) == ["keep"])
+        #expect(merged.deletedTerms["deletedonremote"] == t2)
+        #expect(merged.deletedTerms["deletedlocally"] == t3)
+        #expect(merged.deletedSnippets["gone"] == t2)
+        #expect(merged.deletedSnippets["localgone"] == t3)
+
+        // Re-adding a previously deleted term clears its tombstone.
+        let cleared = ICloudSettingsSync.updatedTombstones(
+            existing: merged.deletedTerms,
+            previousKeys: ["keepme"],
+            currentKeys: ["keepme", "deletedlocally"],
+            now: t3.addingTimeInterval(60)
+        )
+        #expect(cleared["deletedlocally"] == nil)
+        #expect(cleared["deletedonremote"] == t2)
+    }
+
+    @Test func appModelPropagatesTermDeletionTombstoneToICloud() {
+        let backing = FakeCloudKVBacking()
+        let cloudSync = ICloudSettingsSync(backing: backing)
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let model = AppModel(
+            core: FakeCore(),
+            keys: RecordingSyncKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            cloudSync: cloudSync,
+            defaults: freshDefaults(),
+            microphoneAllowed: { true }
+        )
+
+        model.settings.dictionary.terms = [Term(term: "Voxt"), Term(term: "RemoveMe")]
+        model.saveNow()
+        #expect(cloudSync.readRemote()?.deletedTerms == nil)
+
+        model.settings.dictionary.terms = [Term(term: "Voxt")]
+        model.saveNow()
+        #expect(cloudSync.readRemote()?.deletedTerms?["removeme"] != nil)
+    }
 }
