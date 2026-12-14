@@ -46,10 +46,16 @@ public protocol InKeyboardVoiceBackend: AnyObject {
     /// Prepends previously captured 16 kHz mono PCM16 audio onto the next recording
     /// so resuming after a brief keyboard dismiss loses zero speech.
     func prependPrefixPCM(_ pcm: Data)
+
+    /// Prepends already-streamed ASR transcript from before a brief keyboard dismiss
+    /// so resuming stays on the fast realtime streaming path instead of re-uploading
+    /// multi-megabyte WAV audio.
+    func prependPrefixTranscript(_ text: String)
 }
 
 public extension InKeyboardVoiceBackend {
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {}
     func snapshotCapturedPCM() -> Data { Data() }
     func prependPrefixPCM(_ pcm: Data) {}
+    func prependPrefixTranscript(_ text: String) {}
 }

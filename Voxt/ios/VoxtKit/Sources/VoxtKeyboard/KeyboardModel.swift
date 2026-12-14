@@ -239,15 +239,17 @@ public final class KeyboardModel: ObservableObject {
            let backend = inKeyboardBackend,
            backend.isAvailable {
             backend.prependPrefixPCM(interrupted.pcm16)
+            backend.prependPrefixTranscript(interrupted.recording.liveTranscript)
             preferredChoice = interrupted.recording.feature
             choice = interrupted.recording.feature
             if startInKeyboardCapture(using: backend, resumedFrom: interrupted.recording) {
                 channel?.appendKeyboardDiagnostic(
                     event: "kb.webkit.auto_resumed",
-                    detail: "prefixBytes=\(interrupted.pcm16.count)"
+                    detail: "prefixBytes=\(interrupted.pcm16.count) prefixChars=\(interrupted.recording.liveTranscript.count)"
                 )
             } else {
                 backend.prependPrefixPCM(Data())
+                backend.prependPrefixTranscript("")
             }
         }
         if let state = channel?.state() {
@@ -456,7 +458,6 @@ public final class KeyboardModel: ObservableObject {
     public func finish() {
         guard stage != nil else { return }
         stage = nil
-        liveTranscript = ""
         if usingInKeyboardBackend, let backend = inKeyboardBackend {
             inKeyboardProcessing = true
             let selected = choice
@@ -465,6 +466,7 @@ public final class KeyboardModel: ObservableObject {
                 guard let self, self.usingInKeyboardBackend else { return }
                 self.usingInKeyboardBackend = false
                 self.inKeyboardProcessing = false
+                self.liveTranscript = ""
                 switch outcome {
                 case .success(let text):
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -497,6 +499,7 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         show(.processing(translating: choice == .translate))
+        liveTranscript = ""
         awaitingStop = send(.stop, feature: choice)
     }
 
@@ -568,6 +571,7 @@ public final class KeyboardModel: ObservableObject {
             usingInKeyboardBackend = false
             inKeyboardProcessing = false
             stage = nil
+            liveTranscript = ""
             refresh()
             return
         }
@@ -674,7 +678,7 @@ public final class KeyboardModel: ObservableObject {
 
         channel?.appendKeyboardDiagnostic(event: "kb.webkit.start")
         backend.setPartialHandler { [weak self] partial in
-            guard let self, self.usingInKeyboardBackend, self.stage != nil else { return }
+            guard let self, self.usingInKeyboardBackend, (self.stage != nil || self.inKeyboardProcessing) else { return }
             let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
             if self.liveTranscript != trimmed {
                 self.liveTranscript = trimmed

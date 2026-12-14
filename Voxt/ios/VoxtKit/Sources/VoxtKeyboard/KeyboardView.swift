@@ -567,10 +567,20 @@ public struct KeyboardView: View {
                 }
             }
 
-            Text(K("Tap to cancel"))
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(theme.colors.textSecondary.color)
-                .frame(minHeight: 26)
+            if !model.liveTranscript.isEmpty {
+                Text(model.liveTranscript)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 26)
+            } else {
+                Text(K("Tap to cancel"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(minHeight: 26)
+            }
         }
         .padding(.horizontal, VoxtSpacing.sp4)
     }

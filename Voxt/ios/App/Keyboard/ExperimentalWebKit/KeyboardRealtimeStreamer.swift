@@ -18,7 +18,12 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
 
     private static let inputSampleRate = 16_000
     private static let realtimeSampleRate = 24_000
-    private static let commitMinPCMBytes = realtimeSampleRate * 2 / 10 // 100 ms @ 24 kHz mono PCM16
+    private static let bytesPerSecond24k = realtimeSampleRate * 2 // 48,000 B/s
+    private static let commitMinPCMBytes = bytesPerSecond24k / 10 // 100 ms @ 24 kHz mono PCM16
+    /// Proactive soft-commit thresholds so continuous 30s–120s monologues without long
+    /// pauses still stream incrementally every ~6.5–11s instead of buffering until Stop.
+    private static let softCommitDipMinBytes = (bytesPerSecond24k * 65) / 10 // 6.5 s
+    private static let softCommitHardMaxBytes = bytesPerSecond24k * 11 // 11.0 s
     private static let finishTimeoutNs: UInt64 = 3_500_000_000 // 3.5 s ceiling before seamless batch fallback
 
     private let url: URL
@@ -40,9 +45,11 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
     // Pending 16 kHz PCM16 chunks captured before WebSocket session.update finished.
     private var pendingChunks: [Data] = []
     private var uncommittedPCMBytes = 0
+    private var softCommitInFlight = false
 
     // Live causal gain tracker (lifts quiet -45 dBFS WebKit mic safely without boosting noise).
     private var floorEstimateDB: Double = -62.0
+    private var speechEstimateDB: Double = -32.0
     private var currentGainDB: Double = 12.0
 
     // Server VAD / commit item tracking (ordered, commit-race safe).
@@ -296,8 +303,8 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
                         turn_detection: .init(
                             type: "server_vad",
                             threshold: Decimal(sign: .plus, exponent: -2, significand: 45),
-                            prefix_padding_ms: 250,
-                            silence_duration_ms: 450
+                            prefix_padding_ms: 200,
+                            silence_duration_ms: 250
                         )
                     )
                 )
@@ -328,20 +335,47 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
         }
     }
 
+    /// Finalized transcript assembled strictly from completed turns (safe for
+    /// background incremental cleanup while the user keeps speaking).
+    var completedText: String {
+        lock.withLock {
+            itemOrder.compactMap { id -> String? in
+                guard let done = completed[id], !done.isEmpty else { return nil }
+                return done
+            }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     private func sendPCMChunk(ws: URLSessionWebSocketTask, pcm16: Data) {
-        let boostedAndResampled: Data = lock.withLock {
-            let gained = applyCausalGainLocked(pcm16)
-            return Self.resample16kTo24k(gained)
+        let (boostedAndResampled, chunkRMSDB): (Data, Double) = lock.withLock {
+            let (gained, rmsDB) = applyCausalGainLocked(pcm16)
+            return (Self.resample16kTo24k(gained), rmsDB)
         }
         guard !boostedAndResampled.isEmpty else { return }
         let b64 = boostedAndResampled.base64EncodedString()
         let msg = "{\"type\":\"input_audio_buffer.append\",\"audio\":\"\(b64)\"}"
-        lock.withLock {
+        let shouldSoftCommit: Bool = lock.withLock {
             uncommittedPCMBytes += boostedAndResampled.count
+            guard !finishing, !softCommitInFlight else { return false }
+            let isDip = chunkRMSDB <= floorEstimateDB + 6.0 || chunkRMSDB <= speechEstimateDB - 10.0
+            if (uncommittedPCMBytes >= Self.softCommitDipMinBytes && isDip)
+                || uncommittedPCMBytes >= Self.softCommitHardMaxBytes {
+                softCommitInFlight = true
+                uncommittedPCMBytes = 0
+                return true
+            }
+            return false
         }
         ws.send(.string(msg)) { [weak self] err in
             if let err {
                 self?.markFailed("append_send:\(err.localizedDescription)")
+            }
+        }
+        if shouldSoftCommit {
+            ws.send(.string("{\"type\":\"input_audio_buffer.commit\"}")) { [weak self] err in
+                if err != nil {
+                    self?.lock.withLock { self?.softCommitInFlight = false }
+                }
             }
         }
     }
@@ -349,9 +383,9 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
     /// Gently normalizes quiet iPhone WebKit captures (-45 dBFS) toward -24 dBFS so
     /// OpenAI `server_vad` detects soft speech reliably while never boosting loud noise
     /// floors (>= -40 dBFS) or clipping peaks (-3 dBFS ceiling).
-    private func applyCausalGainLocked(_ pcm16: Data) -> Data {
+    private func applyCausalGainLocked(_ pcm16: Data) -> (Data, Double) {
         let count = pcm16.count / 2
-        guard count > 0 else { return pcm16 }
+        guard count > 0 else { return (pcm16, -100.0) }
         var sumSq = 0.0
         var maxAbs = 0.0
         pcm16.withUnsafeBytes { raw in
@@ -363,7 +397,7 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
                 if a > maxAbs { maxAbs = a }
             }
         }
-        guard maxAbs > 1e-6 else { return pcm16 }
+        guard maxAbs > 1e-6 else { return (pcm16, -100.0) }
         let rmsDB = max(20.0 * log10(sqrt(sumSq / Double(count))), -100.0)
         let peakDB = 20.0 * log10(maxAbs)
 
@@ -372,6 +406,9 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
             floorEstimateDB = floorEstimateDB * 0.5 + rmsDB * 0.5
         } else {
             floorEstimateDB = floorEstimateDB * 0.96 + rmsDB * 0.04
+        }
+        if rmsDB > floorEstimateDB + 8.0 {
+            speechEstimateDB = speechEstimateDB * 0.85 + rmsDB * 0.15
         }
 
         let targetGainDB: Double
@@ -389,7 +426,7 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
         // Instant peak ceiling protection (-3 dBFS) so loud syllables never clip.
         let peakBudget = max(0.0, -3.0 - peakDB)
         let appliedDB = min(currentGainDB, peakBudget)
-        guard appliedDB >= 0.5 else { return pcm16 }
+        guard appliedDB >= 0.5 else { return (pcm16, rmsDB) }
 
         let linear = pow(10.0, appliedDB / 20.0)
         var out = Data(count: count * 2)
@@ -404,7 +441,7 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
                 }
             }
         }
-        return out
+        return (out, rmsDB)
     }
 
     static func resample16kTo24k(_ pcm16: Data) -> Data {
@@ -471,6 +508,7 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
         case "input_audio_buffer.committed":
             lock.withLock {
                 uncommittedPCMBytes = 0
+                softCommitInFlight = false
                 if let id = ev.item_id, !id.isEmpty {
                     trackItemLocked(id)
                     if finishing {
@@ -513,6 +551,7 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
             if code == "input_audio_buffer_commit_empty" {
                 let canFinish: Bool = lock.withLock {
                     commitPending = false
+                    softCommitInFlight = false
                     return finishing && allItemsCompletedLocked()
                 }
                 if canFinish {
