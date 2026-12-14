@@ -448,7 +448,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         }
     }
 
-    private static func joinTranscripts(_ prefix: String, _ suffix: String) -> String {
+    nonisolated private static func joinTranscripts(_ prefix: String, _ suffix: String) -> String {
         let a = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
         let b = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
         if a.isEmpty { return b }
@@ -458,7 +458,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return (aEndsCJK && bStartsCJK) ? (a + b) : (a + " " + b)
     }
 
-    private static func joinCleaned(_ prefix: String, _ suffix: String) -> String {
+    nonisolated private static func joinCleaned(_ prefix: String, _ suffix: String) -> String {
         let a = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
         let b = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
         if a.isEmpty { return b }
@@ -469,13 +469,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return a + " " + b
     }
 
-    private static func isCJKChar(_ ch: Character) -> Bool {
+    nonisolated private static func isCJKChar(_ ch: Character) -> Bool {
         ch.unicodeScalars.contains { s in
             (0x4E00...0x9FFF).contains(s.value) || (0x3400...0x4DBF).contains(s.value)
         }
     }
 
-    private static func hasRetractionCue(_ tail: String) -> Bool {
+    nonisolated private static func hasRetractionCue(_ tail: String) -> Bool {
         let lower = tail.lowercased()
         let cues = ["不对", "不是", "全删", "重写", "重来", "算了还是", "刚才说错", "前面那个", "scratch that", "never mind", "actually no"]
         return cues.contains { lower.contains($0) }
