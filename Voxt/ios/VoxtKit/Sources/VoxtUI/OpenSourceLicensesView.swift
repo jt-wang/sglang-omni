@@ -81,10 +81,6 @@ struct OpenSourceLicensesView: View {
         OpenSourceLicensesStore.filter(licenses, query: search)
     }
 
-    private var hasQuery: Bool {
-        !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     var body: some View {
         List {
             if filtered.isEmpty {
@@ -105,13 +101,6 @@ struct OpenSourceLicensesView: View {
                 } header: {
                     VoxtSectionHeader(L("Open source libraries"), trailing: "\(filtered.count)")
                         .textCase(nil)
-                } footer: {
-                    if !hasQuery {
-                        Text(L("Voxt is built with the following open source projects. Tap any item to read its full license text offline."))
-                            .voxtText(.footnote)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
             }
         }
@@ -134,8 +123,8 @@ private struct OpenSourceLicenseRow: View {
                 Text(license.name)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(theme.colors.textPrimary.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: VoxtSpacing.sp2)
                 VoxtBadge(license.licenseName)
             }

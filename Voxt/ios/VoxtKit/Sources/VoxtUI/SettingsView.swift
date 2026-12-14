@@ -1275,11 +1275,12 @@ struct LanguagePicker: View {
     }
 }
 
-private struct LanguagePickerList: View {
+struct LanguagePickerList: View {
     @ObservedObject var model: AppModel
     var title: String
     @Binding var code: String
     var automatic: Bool
+    var showDoneButton: Bool = false
     @State private var search = ""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
@@ -1339,8 +1340,22 @@ private struct LanguagePickerList: View {
             }
         }
         .voxtGroupedSurface()
+        #if os(iOS)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Search languages"))
+        #else
         .searchable(text: $search, prompt: L("Search languages"))
+        #endif
         .navigationTitle(title)
+        .toolbar {
+            if showDoneButton {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Done")) {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
     }
 }
 
@@ -1381,7 +1396,11 @@ struct OtherLanguages: View {
             }
         }
         .voxtGroupedSurface()
+        #if os(iOS)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Search languages"))
+        #else
         .searchable(text: $search, prompt: L("Search languages"))
+        #endif
         .navigationTitle(L("Other languages I speak"))
     }
 }

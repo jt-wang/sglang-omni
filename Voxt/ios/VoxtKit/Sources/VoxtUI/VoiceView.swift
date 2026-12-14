@@ -13,6 +13,7 @@ struct VoiceView: View {
     var onOpenSettings: () -> Void = {}
 
     @FocusState private var editing: Bool
+    @State private var showTargetLanguagePicker = false
     @Namespace private var stageNamespace
     @Environment(\.voxtTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -84,6 +85,19 @@ struct VoiceView: View {
             if session.isBusy {
                 Button(L("Cancel"), role: .cancel) { session.cancel() }
             }
+        }
+        .sheet(isPresented: $showTargetLanguagePicker) {
+            NavigationStack {
+                LanguagePickerList(
+                    model: model,
+                    title: L("Translate to"),
+                    code: $model.settings.translate.targetLanguage,
+                    automatic: false,
+                    showDoneButton: true
+                )
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
     }
 
@@ -242,18 +256,10 @@ struct VoiceView: View {
 
                             Spacer(minLength: 0)
 
-                            Menu {
-                                ForEach(model.languages) { language in
-                                    Button {
-                                        model.settings.translate.targetLanguage = language.code
-                                    } label: {
-                                        if language.code == model.settings.translate.targetLanguage {
-                                            Label(language.displayName(chinese: showsChinese), systemImage: "checkmark")
-                                        } else {
-                                            Text(language.displayName(chinese: showsChinese))
-                                        }
-                                    }
-                                }
+                            Button {
+                                editing = false
+                                VoxtHaptics.selection()
+                                showTargetLanguagePicker = true
                             } label: {
                                 VoxtActionChip(
                                     model.languageName(model.settings.translate.targetLanguage),
@@ -261,7 +267,9 @@ struct VoiceView: View {
                                     style: .outlined
                                 )
                             }
+                            .buttonStyle(.plain)
                             .disabled(session.isBusy)
+                            .accessibilityIdentifier("voice.translate.targetLanguage")
                         }
                     }
 

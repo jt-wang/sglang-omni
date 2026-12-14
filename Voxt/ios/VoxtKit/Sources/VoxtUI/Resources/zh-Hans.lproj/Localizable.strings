@@ -274,7 +274,6 @@
 "Open source libraries" = "开源项目";
 "Search licenses" = "搜索开源项目或协议";
 "No matching licenses." = "没有匹配的开源项目。";
-"Voxt is built with the following open source projects. Tap any item to read its full license text offline." = "Voxt 使用了以下开源项目，轻点任意条目即可离线查看完整协议全文。";
 "Open repository" = "打开项目主页";
 "License text" = "协议全文";
 
