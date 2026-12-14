@@ -262,7 +262,7 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
                     }
                     struct TurnDetection: Encodable {
                         let type: String
-                        let threshold: Double
+                        let threshold: Decimal
                         let prefix_padding_ms: Int
                         let silence_duration_ms: Int
                     }
@@ -281,9 +281,9 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
     }
 
     private func sendSessionUpdate(_ ws: URLSessionWebSocketTask) {
-        // Use a binary-exact IEEE 754 threshold (7/16 = 0.4375) and typed JSONEncoder
-        // so iOS Foundation never emits a 17-decimal-place float like 0.45000000000000001,
-        // which OpenAI Realtime rejects with `decimal_max_decimal_places_exceeded`.
+        // Use a typed Encodable payload with Decimal(0.45) + JSONEncoder so iOS
+        // Foundation emits exact "0.45" rather than NSJSONSerialization's 17-digit
+        // Double expansion (0.45000000000000001), which OpenAI Realtime rejects.
         let message = SessionUpdateMessage(
             type: "session.update",
             session: .init(
@@ -295,7 +295,7 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
                         transcription: .init(model: model, language: language, prompt: prompt),
                         turn_detection: .init(
                             type: "server_vad",
-                            threshold: 0.4375,
+                            threshold: Decimal(sign: .plus, exponent: -2, significand: 45),
                             prefix_padding_ms: 250,
                             silence_duration_ms: 450
                         )

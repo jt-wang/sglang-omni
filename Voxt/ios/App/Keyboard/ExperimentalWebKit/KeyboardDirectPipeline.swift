@@ -892,6 +892,24 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return m.hasPrefix("gpt-5") || m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4")
     }
 
+    private struct OpenAIChatRequest: Encodable {
+        struct Message: Encodable {
+            let role: String
+            let content: String
+        }
+        struct Prediction: Encodable {
+            let type: String
+            let content: String
+        }
+        let model: String
+        let messages: [Message]
+        var temperature: Decimal?
+        var max_tokens: Int?
+        var max_completion_tokens: Int?
+        var reasoning_effort: String?
+        var prediction: Prediction?
+    }
+
     private static func callOpenAICompatible(
         baseURL: String,
         preset: String,
@@ -904,26 +922,26 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let trimmed = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         let endpoint = trimmed.hasSuffix("/chat/completions") ? trimmed : "\(trimmed)/chat/completions"
         guard let url = URL(string: endpoint) else { throw PipelineError.badEndpoint }
-        var payload: [String: Any] = [
-            "model": model,
-            "messages": [
-                ["role": "system", "content": system],
-                ["role": "user", "content": user],
-            ],
-        ]
+        var body = OpenAIChatRequest(
+            model: model,
+            messages: [
+                .init(role: "system", content: system),
+                .init(role: "user", content: user),
+            ]
+        )
         let usingPrediction = !isReasoningModel(model) && prediction != nil && supportsPredictedOutputs(preset: preset, baseURL: baseURL, model: model)
         if isReasoningModel(model) {
             // Reasoning models reject `temperature` and waste seconds on default thinking tokens.
-            payload["reasoning_effort"] = "minimal"
-            payload["max_completion_tokens"] = 2048
+            body.reasoning_effort = "minimal"
+            body.max_completion_tokens = 2048
         } else if usingPrediction, let prediction {
             // OpenAI Predicted Outputs accelerates speculative decoding 2x-4x on matching dictation spans.
             // OpenAI API rejects max_tokens / max_completion_tokens when `prediction` is attached.
-            payload["temperature"] = 0.125
-            payload["prediction"] = ["type": "content", "content": prediction]
+            body.temperature = Decimal(sign: .plus, exponent: -1, significand: 1) // exact 0.1
+            body.prediction = .init(type: "content", content: prediction)
         } else {
-            payload["temperature"] = 0.125
-            payload["max_tokens"] = 2048
+            body.temperature = Decimal(sign: .plus, exponent: -1, significand: 1) // exact 0.1
+            body.max_tokens = 2048
         }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.httpMethod = "POST"
@@ -931,7 +949,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         if !apiKey.isEmpty {
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
-        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        req.httpBody = try JSONEncoder().encode(body)
         let (data, response) = try await performRequestWithRetry(req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if usingPrediction && (status == 400 || status == 422) {
