@@ -10,6 +10,7 @@ struct HistoryView: View {
     @ObservedObject var model: AppModel
     @State private var isSelecting = false
     @State private var selectedIDs: Set<UUID> = []
+    @State private var selectedUnsentIDs: Set<UUID> = []
     @State private var confirmDeleteSelected = false
     @State private var confirmClearStep1 = false
     @State private var confirmClearStep2 = false
@@ -34,12 +35,33 @@ struct HistoryView: View {
     }
 
     private var filteredUnsent: [Take] {
-        guard let filter else { return model.unsent }
-        return model.unsent.filter { $0.feature == filter }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.unsent.filter { take in
+            if let filter, take.feature != filter { return false }
+            guard !query.isEmpty else { return true }
+            return reason(take).localizedCaseInsensitiveContains(query)
+                || take.feature.label.localizedCaseInsensitiveContains(query)
+        }
     }
 
     private var selectedEntries: [HistoryEntry] {
         filteredHistory.filter { selectedIDs.contains($0.id) }
+    }
+
+    private var selectedUnsentTakes: [Take] {
+        filteredUnsent.filter { selectedUnsentIDs.contains($0.id) }
+    }
+
+    private var totalSelectedCount: Int {
+        selectedEntries.count + selectedUnsentTakes.count
+    }
+
+    private var hasAnyItems: Bool {
+        !model.history.isEmpty || !model.unsent.isEmpty
+    }
+
+    private var totalItemCount: Int {
+        model.history.count + model.unsent.count
     }
 
     private var selectedAudioCount: Int {
@@ -47,7 +69,10 @@ struct HistoryView: View {
     }
 
     private var allFilteredSelected: Bool {
-        !filteredHistory.isEmpty && filteredHistory.allSatisfy { selectedIDs.contains($0.id) }
+        let totalFiltered = filteredHistory.count + filteredUnsent.count
+        return totalFiltered > 0
+            && filteredHistory.allSatisfy { selectedIDs.contains($0.id) }
+            && filteredUnsent.allSatisfy { selectedUnsentIDs.contains($0.id) }
     }
 
     private var isBatchRunning: Bool {
@@ -62,40 +87,36 @@ struct HistoryView: View {
                     .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
             } else {
                 List {
-                    if !isSelecting && !filteredUnsent.isEmpty {
+                    if !filteredUnsent.isEmpty {
                         Section {
                             ForEach(filteredUnsent) { take in
-                                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
-                                    HStack {
-                                        VoxtBadge(take.feature.label)
-                                        Spacer()
-                                        Text(HistoryTimeFormat.timestamp(take.date, chinese: showsChinese))
-                                            .voxtText(.caption)
-                                            .foregroundStyle(theme.colors.textSecondary.color)
-                                    }
-                                    Text(reason(take))
-                                        .voxtText(.body)
-                                        .foregroundStyle(theme.colors.textPrimary.color)
-                                        .lineLimit(3)
-                                    HStack {
-                                        Text(L("%.1f s", take.seconds))
-                                            .voxtText(.caption)
-                                            .foregroundStyle(theme.colors.textSecondary.color)
-                                        Spacer()
-                                        if model.retryingID == take.id {
-                                            ProgressView()
-                                                .tint(theme.colors.ink.color)
-                                        } else {
-                                            Button(L("Retry"), systemImage: "arrow.clockwise") { Task { await model.retry(take) } }
-                                                .buttonStyle(.voxt(.secondary, size: .compact))
-                                                .disabled(model.retryingID != nil)
+                                if isSelecting {
+                                    Button {
+                                        toggleUnsentSelection(take.id)
+                                    } label: {
+                                        HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+                                            Image(systemName: selectedUnsentIDs.contains(take.id) ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 20, weight: .medium))
+                                                .foregroundStyle(
+                                                    selectedUnsentIDs.contains(take.id)
+                                                        ? theme.colors.ink.color
+                                                        : theme.colors.textMuted.color
+                                                )
+                                                .padding(.top, 2)
+
+                                            unsentRowContent(take, showRetry: false)
                                         }
+                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
+                                    .disabled(isBatchRunning)
+                                } else {
+                                    unsentRowContent(take, showRetry: true)
+                                        .deleteDisabled(model.retryingID == take.id)
                                 }
-                                .padding(.vertical, VoxtSpacing.sp1)
-                                .deleteDisabled(model.retryingID == take.id)
                             }
                             .onDelete { offsets in
+                                guard !isSelecting else { return }
                                 let current = filteredUnsent
                                 let ids = Set(offsets.compactMap { current.indices.contains($0) ? current[$0].id : nil })
                                 if !ids.isEmpty { model.deleteUnsent(ids) }
@@ -153,7 +174,7 @@ struct HistoryView: View {
                 }
                 .voxtGroupedSurface()
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if !model.history.isEmpty {
+                    if hasAnyItems {
                         filterBar
                             .padding(.horizontal, VoxtSpacing.sp4)
                             .padding(.vertical, VoxtSpacing.sp2)
@@ -168,17 +189,19 @@ struct HistoryView: View {
             }
         }
         .searchable(text: $search, prompt: L("Search history"))
-        .navigationTitle(isSelecting ? L("%d selected", selectedEntries.count) : L("History"))
+        .navigationTitle(isSelecting ? L("%d selected", totalSelectedCount) : L("History"))
         .toolbar {
-            if !model.history.isEmpty {
+            if hasAnyItems {
                 if isSelecting {
                     ToolbarItem(placement: Self.leadingPlacement) {
                         Button(allFilteredSelected ? L("Deselect all") : L("Select all")) {
                             VoxtHaptics.selection()
                             if allFilteredSelected {
                                 selectedIDs.removeAll()
+                                selectedUnsentIDs.removeAll()
                             } else {
                                 selectedIDs = Set(filteredHistory.map(\.id))
+                                selectedUnsentIDs = Set(filteredUnsent.map(\.id))
                             }
                         }
                         .disabled(isBatchRunning)
@@ -210,6 +233,7 @@ struct HistoryView: View {
                             VoxtHaptics.selection()
                             isSelecting = true
                             selectedIDs.removeAll()
+                            selectedUnsentIDs.removeAll()
                             feedbackNotice = nil
                         }
                         .accessibilityIdentifier("history.select")
@@ -218,15 +242,22 @@ struct HistoryView: View {
             }
         }
         .confirmationDialog(
-            L("Delete %d selected items?", selectedEntries.count),
+            L("Delete %d selected items?", totalSelectedCount),
             isPresented: $confirmDeleteSelected,
             titleVisibility: .visible
         ) {
-            Button(L("Delete %d items", selectedEntries.count), role: .destructive) {
-                let ids = Set(selectedEntries.map(\.id))
-                model.deleteHistory(ids)
-                selectedIDs.subtract(ids)
-                if model.history.isEmpty {
+            Button(L("Delete %d items", totalSelectedCount), role: .destructive) {
+                let historyIDs = Set(selectedEntries.map(\.id))
+                let unsentIDs = Set(selectedUnsentTakes.map(\.id))
+                if !historyIDs.isEmpty {
+                    model.deleteHistory(historyIDs)
+                    selectedIDs.subtract(historyIDs)
+                }
+                if !unsentIDs.isEmpty {
+                    model.deleteUnsent(unsentIDs)
+                    selectedUnsentIDs.subtract(unsentIDs)
+                }
+                if !hasAnyItems {
                     exitSelection()
                 }
             }
@@ -240,16 +271,16 @@ struct HistoryView: View {
                 confirmClearStep2 = true
             }
         } message: {
-            Text(L("This will remove all %d transcripts and saved recordings.", model.history.count))
+            Text(L("This will remove all %d transcripts and saved recordings.", totalItemCount))
         }
         .alert(L("Confirm delete all?"), isPresented: $confirmClearStep2) {
             Button(L("Cancel"), role: .cancel) {}
             Button(L("Delete all"), role: .destructive) {
-                model.clearHistory()
+                model.clearAllHistory()
                 exitSelection()
             }
         } message: {
-            Text(L("All %d items will be permanently deleted and cannot be undone.", model.history.count))
+            Text(L("All %d items will be permanently deleted and cannot be undone.", totalItemCount))
         }
         .sheet(isPresented: $showExportSheet) {
             HistoryExportSheet(model: model, entries: selectedEntries)
@@ -262,11 +293,54 @@ struct HistoryView: View {
             batchTask?.cancel()
             batchTask = nil
         }
-        .onChange(of: model.history.count) { _, newCount in
+        .onChange(of: totalItemCount) { _, newCount in
             if newCount == 0 && isSelecting {
                 exitSelection()
             }
         }
+    }
+
+    private func unsentRowContent(_ take: Take, showRetry: Bool) -> some View {
+        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+            HStack {
+                VoxtBadge(take.feature.label)
+                Spacer()
+                Text(HistoryTimeFormat.timestamp(take.date, chinese: showsChinese))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+            Text(reason(take))
+                .voxtText(.body)
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                Text(L("%.1f s", take.seconds))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                Spacer()
+                if showRetry {
+                    if model.retryingID == take.id {
+                        ProgressView()
+                            .tint(theme.colors.ink.color)
+                    } else {
+                        Button {
+                            Task { await model.retry(take) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(L("Retry"))
+                            }
+                        }
+                        .buttonStyle(.voxt(.secondary, size: .compact))
+                        .disabled(model.retryingID != nil)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, VoxtSpacing.sp1)
     }
 
     private func historyRowContent(_ entry: HistoryEntry) -> some View {
@@ -375,7 +449,7 @@ struct HistoryView: View {
                         symbol: "trash",
                         title: L("Delete"),
                         destructive: true,
-                        disabled: selectedEntries.isEmpty || isBatchRunning
+                        disabled: totalSelectedCount == 0 || isBatchRunning
                     ) {
                         confirmDeleteSelected = true
                     }
@@ -432,6 +506,16 @@ struct HistoryView: View {
         }
     }
 
+    private func toggleUnsentSelection(_ id: UUID) {
+        VoxtHaptics.selection()
+        feedbackNotice = nil
+        if selectedUnsentIDs.contains(id) {
+            selectedUnsentIDs.remove(id)
+        } else {
+            selectedUnsentIDs.insert(id)
+        }
+    }
+
     private func exitSelection() {
         batchTask?.cancel()
         batchTask = nil
@@ -439,6 +523,7 @@ struct HistoryView: View {
         feedbackNotice = nil
         isSelecting = false
         selectedIDs.removeAll()
+        selectedUnsentIDs.removeAll()
     }
 
     private func copySelected() {
@@ -584,8 +669,14 @@ struct HistoryDetail: View {
                     VoxtCopyButton(title: L("Copy"), copiedTitle: L("Copied")) {
                         Clipboard.copy(entry.result)
                     }
-                    ShareLink(item: entry.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
-                        .buttonStyle(.voxt(.subtle, size: .compact))
+                    ShareLink(item: entry.result) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(L("Share"))
+                        }
+                    }
+                    .buttonStyle(.voxt(.subtle, size: .compact))
                 }
                 .padding(.top, VoxtSpacing.sp1)
             }
@@ -655,8 +746,9 @@ struct HistoryDetail: View {
 
                     if let rerunError {
                         VoxtNotice(tone: .warning, message: rerunError)
-                            .listRowInsets(EdgeInsets())
+                            .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
                             .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                 } header: {
                     VoxtSectionHeader(L("Recording & re-run"))
@@ -671,8 +763,9 @@ struct HistoryDetail: View {
             if !entry.warning.isEmpty {
                 Section {
                     VoxtNotice(tone: .warning, message: entry.warning)
-                        .listRowInsets(EdgeInsets())
+                        .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 } header: {
                     VoxtSectionHeader(L("Kept as recognised"))
                         .textCase(nil)

@@ -220,4 +220,53 @@ import Testing
             Issue.record("Expected failed take to carry exact failure reason")
         }
     }
+
+    @Test func clearAllHistoryRemovesBothTranscriptsAndUnsentTakes() async throws {
+        let dir = scratchDirectory()
+        let sharedDir = scratchDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: sharedDir)
+        }
+
+        let channel = DictationChannel(directory: sharedDir, name: "test.clear.all.\(UUID().uuidString)")
+        let pcm = Data(repeating: 0x05, count: 16_000 * 2)
+        channel.appendPendingHistory(
+            PendingKeyboardHistoryItem(
+                feature: .transcribe,
+                speech: "hello",
+                result: "Hello.",
+                seconds: 1.0
+            ),
+            pcm16: pcm
+        )
+        channel.appendPendingHistory(
+            PendingKeyboardHistoryItem(
+                feature: .transcribe,
+                speech: "",
+                result: "",
+                warning: "No speech was heard.",
+                seconds: 0.4,
+                failedError: "No speech was heard."
+            ),
+            pcm16: pcm
+        )
+
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            channel: channel,
+            microphoneAllowed: { true }
+        )
+
+        #expect(model.history.count == 1)
+        #expect(model.unsent.count == 1)
+
+        model.clearAllHistory()
+        #expect(model.history.isEmpty)
+        #expect(model.unsent.isEmpty)
+    }
 }

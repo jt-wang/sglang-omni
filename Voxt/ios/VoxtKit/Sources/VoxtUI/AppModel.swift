@@ -333,6 +333,15 @@ public final class AppModel: ObservableObject {
         dictation?.clearResult()
     }
 
+    /// Removes every saved transcript AND every unsent take from History.
+    func clearAllHistory() {
+        let unsentIDs = Set(unsent.map(\.id))
+        clearHistory()
+        if !unsentIDs.isEmpty {
+            deleteUnsent(unsentIDs)
+        }
+    }
+
     func hasAudio(for entry: HistoryEntry) -> Bool {
         guard let audioID = entry.audioID else { return false }
         return takes.hasAudio(audioID)

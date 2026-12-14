@@ -860,32 +860,33 @@ struct LanguageModelSettings: View {
             }
 
             Section {
-                Button {
-                    testTask?.cancel()
-                    testTask = Task { await test() }
-                } label: {
-                    HStack(spacing: VoxtSpacing.sp2) {
-                        if testing {
-                            ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+                    Button {
+                        testTask?.cancel()
+                        testTask = Task { await test() }
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            if testing {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(testing ? L("Testing…") : L("Test connection"))
                         }
-                        Text(testing ? L("Testing…") : L("Test connection"))
+                    }
+                    .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                    .disabled(testing)
+                    .accessibilityIdentifier("lm.test")
+
+                    if let testResult {
+                        VoxtNotice(
+                            tone: testSucceeded ? .neutral : .error,
+                            message: testResult,
+                            messageIdentifier: "lm.result"
+                        )
                     }
                 }
-                .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
-                .disabled(testing)
-                .accessibilityIdentifier("lm.test")
-                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                .listRowInsets(EdgeInsets(top: 6, leading: 2, bottom: 10, trailing: 2))
                 .listRowBackground(Color.clear)
-
-                if let testResult {
-                    VoxtNotice(
-                        tone: testSucceeded ? .neutral : .error,
-                        message: testResult,
-                        messageIdentifier: "lm.result"
-                    )
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                    .listRowBackground(Color.clear)
-                }
+                .listRowSeparator(.hidden)
             }
         }
         .voxtGroupedSurface()
@@ -1077,32 +1078,33 @@ struct SpeechSettings: View {
                 }
 
                 Section {
-                    Button {
-                        testTask?.cancel()
-                        testTask = Task { await test() }
-                    } label: {
-                        HStack(spacing: VoxtSpacing.sp2) {
-                            if testing {
-                                ProgressView().controlSize(.small)
+                    VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+                        Button {
+                            testTask?.cancel()
+                            testTask = Task { await test() }
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                if testing {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(testing ? L("Testing…") : L("Test connection"))
                             }
-                            Text(testing ? L("Testing…") : L("Test connection"))
+                        }
+                        .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                        .disabled(testing)
+                        .accessibilityIdentifier("speech.test")
+
+                        if let testResult {
+                            VoxtNotice(
+                                tone: testSucceeded ? .neutral : .error,
+                                message: testResult,
+                                messageIdentifier: "speech.result"
+                            )
                         }
                     }
-                    .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
-                    .disabled(testing)
-                    .accessibilityIdentifier("speech.test")
-                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                    .listRowInsets(EdgeInsets(top: 6, leading: 2, bottom: 10, trailing: 2))
                     .listRowBackground(Color.clear)
-
-                    if let testResult {
-                        VoxtNotice(
-                            tone: testSucceeded ? .neutral : .error,
-                            message: testResult,
-                            messageIdentifier: "speech.result"
-                        )
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                        .listRowBackground(Color.clear)
-                    }
+                    .listRowSeparator(.hidden)
                 }
             }
         }

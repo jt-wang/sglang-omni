@@ -253,5 +253,96 @@ import AppKit
             }
         }
     }
+
+    @Test @MainActor func compactIconButtonsNeverCollapseToIconOnlyWidthInListContext() {
+        // Even if a parent List sets `.labelStyle(.iconOnly)`, VoxtButtonStyle and VoxtCopyButton
+        // must preserve full icon + title text width (never shrinking to a ~34pt icon stub).
+        let copyButton = VoxtCopyButton(title: "复制", copiedTitle: "已复制") {}
+            .voxtThemed()
+            .labelStyle(.iconOnly)
+        let copySize = NSHostingView(rootView: copyButton).fittingSize
+        #expect(copySize.width >= 60, Comment(rawValue: "VoxtCopyButton collapsed to \(Int(copySize.width))pt"))
+        #expect(copySize.height >= 34 && copySize.height <= 44)
+
+        let retryButton = Button("重试", systemImage: "arrow.clockwise") {}
+            .buttonStyle(.voxt(.secondary, size: .compact))
+            .voxtThemed()
+            .labelStyle(.iconOnly)
+        let retrySize = NSHostingView(rootView: retryButton).fittingSize
+        #expect(retrySize.width >= 60, Comment(rawValue: "Compact Label button collapsed to \(Int(retrySize.width))pt"))
+        #expect(retrySize.height >= 34 && retrySize.height <= 44)
+    }
+
+    @Test @MainActor func betaBugFixesRenderSnapshotsWhenRequested() throws {
+        guard let dir = ProcessInfo.processInfo.environment["VOXT_RENDER_BETA_FIXES_DIR"], !dir.isEmpty else {
+            return
+        }
+        let outDir = URL(fileURLWithPath: dir, isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        func renderPNG(_ view: some View, width: CGFloat, height: CGFloat, dark: Bool, name: String) throws {
+            let bg = dark ? Color(red: 0.086, green: 0.086, blue: 0.094) : Color(red: 0.949, green: 0.949, blue: 0.969)
+            let wrapped = view
+                .frame(width: width, height: height)
+                .background(bg)
+                .voxtThemed()
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .environment(\.locale, AppLocalization.locale(for: "zh-Hans"))
+            let renderer = ImageRenderer(content: wrapped)
+            renderer.scale = 2.0
+            guard let cgImage = renderer.cgImage else { return }
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try png.write(to: outDir.appendingPathComponent(name))
+            }
+        }
+
+        // Visual verification of fixed button row + error notice + unsent retry card at iPhone 14 width (390pt).
+        let preview = VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("详情按钮（含 .iconOnly 环境）")
+                    .voxtText(.sectionHeader)
+                HStack(spacing: VoxtSpacing.sp2) {
+                    VoxtCopyButton(title: "复制", copiedTitle: "已复制") {}
+                    Button {} label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("分享")
+                        }
+                    }
+                    .buttonStyle(.voxt(.subtle, size: .compact))
+                    Button {} label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("重试")
+                        }
+                    }
+                    .buttonStyle(.voxt(.secondary, size: .compact))
+                }
+                .labelStyle(.iconOnly)
+            }
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color.gray.opacity(0.12)))
+
+            VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
+                Button {} label: {
+                    Text("测试连接")
+                }
+                .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+
+                VoxtNotice(
+                    tone: .error,
+                    message: "语言模型已返回 HTTP 401：You didn't provide an API key. You need to provide your API key in an Authorization header."
+                )
+            }
+            .padding(.horizontal, 2)
+        }
+        .padding(16)
+
+        try renderPNG(preview, width: 390, height: 420, dark: false, name: "beta-fixes-390-light.png")
+        try renderPNG(preview, width: 390, height: 420, dark: true, name: "beta-fixes-390-dark.png")
+    }
     #endif
 }

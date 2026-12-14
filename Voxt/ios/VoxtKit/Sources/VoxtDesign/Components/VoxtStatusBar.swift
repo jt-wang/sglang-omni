@@ -230,6 +230,7 @@ public struct VoxtNotice: View {
         let view = Text(message)
             .voxtText(.footnote)
             .foregroundStyle(theme.colors.textPrimary.color)
+            .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
         if let messageIdentifier {
             view.accessibilityIdentifier(messageIdentifier)

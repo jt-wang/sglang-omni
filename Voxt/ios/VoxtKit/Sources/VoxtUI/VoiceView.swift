@@ -798,15 +798,25 @@ struct ResultCard: View {
         Button {
             beginEdit()
         } label: {
-            Label(L("Edit"), systemImage: "pencil")
+            HStack(spacing: 6) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(L("Edit"))
+            }
         }
         .buttonStyle(.voxt(.subtle, size: .compact))
         .accessibilityIdentifier("voice.result.edit")
     }
 
     private var shareActionButton: some View {
-        ShareLink(item: session.result) { Label(L("Share"), systemImage: "square.and.arrow.up") }
-            .buttonStyle(.voxt(.subtle, size: .compact))
+        ShareLink(item: session.result) {
+            HStack(spacing: 6) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(L("Share"))
+            }
+        }
+        .buttonStyle(.voxt(.subtle, size: .compact))
     }
 
     @ViewBuilder

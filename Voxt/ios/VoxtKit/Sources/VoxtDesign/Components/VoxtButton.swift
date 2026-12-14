@@ -77,6 +77,7 @@ public struct VoxtButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         let base = configuration.label
+            .labelStyle(.titleAndIcon)
             .font(size.font)
             .lineLimit(1)
             .minimumScaleFactor(0.85)
@@ -235,7 +236,11 @@ public struct VoxtCopyButton: View {
                 copied = false
             }
         } label: {
-            Label(copied ? copiedTitle : title, systemImage: copied ? "checkmark" : "doc.on.doc")
+            HStack(spacing: 6) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: size == .compact ? 12 : 14, weight: .semibold))
+                Text(copied ? copiedTitle : title)
+            }
         }
         .buttonStyle(.voxt(role, size: size))
         .onDisappear { resetTask?.cancel() }
