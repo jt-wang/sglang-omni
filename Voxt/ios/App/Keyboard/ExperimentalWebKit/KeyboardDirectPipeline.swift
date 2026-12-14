@@ -147,14 +147,23 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         realtimeStreamer = nil
         speculativeCleaner = nil
 
-        // Stop-time HeadStart: overlap ASR finalization with speculative LLM cleanup when a live partial already exists.
+        // Stop-time HeadStart: enqueue any final live partial into the chained incremental cleaner
+        // so it overlaps with ASR finalization.
         if let activeSpeculative {
             let liveSuffix = activeStreamer?.latestText ?? ""
             let latest = Self.joinTranscripts(prefixTranscript, liveSuffix)
             if latest.count >= 4 {
-                activeSpeculative.speculate(text: latest) {
-                    await Self.maybeProcessLLM(speech: latest, feature: .transcribe, config: config, apiKey: llmKey)
-                }
+                activeSpeculative.enqueue(
+                    targetRaw: latest,
+                    cleanFull: { raw in
+                        await Self.maybeProcessLLM(speech: raw, feature: .transcribe, config: config, apiKey: llmKey)
+                    },
+                    cleanTail: { prefix, tail in
+                        await Self.maybeProcessTailLLM(cleanedPrefix: prefix, rawTail: tail, config: config, apiKey: llmKey)
+                    },
+                    joinCleaned: { a, b in Self.joinCleaned(a, b) },
+                    hasRetractionCue: { tail in Self.hasRetractionCue(tail) }
+                )
             }
         }
 
@@ -246,21 +255,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         let asrMs = Self.elapsedMs(since: asrStart)
                         try Task.checkCancellation()
 
-                        // Show finalized ASR text in the single preview slot while LLM starts streaming.
-                        await MainActor.run { [weak self] in
-                            self?.onPartial?(transcript)
-                        }
-
                         let llmStart = ContinuousClock.now
                         let cleaned: String
                         let llmStatus: String
                         let resolvedModel: String
                         var headStart = "miss"
-                        let streamPreview: @Sendable (String) -> Void = { [weak self] partialClean in
-                            Task { @MainActor [weak self] in
-                                self?.onPartial?(partialClean)
-                            }
-                        }
                         if let activeSpeculative {
                             switch await activeSpeculative.resolveOrPrefix(finalText: transcript) {
                             case .exact(let hit):
@@ -269,21 +268,14 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                                 resolvedModel = hit.model
                                 headStart = "hit"
                             case .prefix(let cleanedPrefix, let rawTail, _):
-                                if !rawTail.isEmpty && cleanedPrefix.count >= 80 && !Self.hasRetractionCue(rawTail) {
-                                    // Long monologue incremental tail cleanup: only clean the new tail while
-                                    // passing trailing cleaned context so tone and punctuation flow seamlessly.
-                                    let tailPreview: @Sendable (String) -> Void = { [weak self] tailSoFar in
-                                        let combined = Self.joinCleaned(cleanedPrefix, tailSoFar)
-                                        Task { @MainActor [weak self] in
-                                            self?.onPartial?(combined)
-                                        }
-                                    }
+                                if !rawTail.isEmpty && cleanedPrefix.count >= 20 && !Self.hasRetractionCue(rawTail) {
+                                    // Chained incremental tail cleanup: earlier turns are already cleaned in RAM;
+                                    // clean ONLY the final uncleaned tail with trailing context.
                                     let tailRes = await Self.maybeProcessTailLLM(
                                         cleanedPrefix: cleanedPrefix,
                                         rawTail: rawTail,
                                         config: config,
-                                        apiKey: llmKey,
-                                        onDelta: tailPreview
+                                        apiKey: llmKey
                                     )
                                     cleaned = Self.joinCleaned(cleanedPrefix, tailRes.text)
                                     llmStatus = tailRes.status
@@ -296,8 +288,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                                         feature: feature,
                                         config: config,
                                         apiKey: llmKey,
-                                        predictionOverride: predicted,
-                                        onDelta: streamPreview
+                                        predictionOverride: predicted
                                     )
                                     cleaned = res.text
                                     llmStatus = res.status
@@ -309,8 +300,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                                     speech: transcript,
                                     feature: feature,
                                     config: config,
-                                    apiKey: llmKey,
-                                    onDelta: streamPreview
+                                    apiKey: llmKey
                                 )
                                 cleaned = res.text
                                 llmStatus = res.status
@@ -321,8 +311,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                                 speech: transcript,
                                 feature: feature,
                                 config: config,
-                                apiKey: llmKey,
-                                onDelta: streamPreview
+                                apiKey: llmKey
                             )
                             cleaned = res.text
                             llmStatus = res.status
@@ -427,24 +416,35 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let combined = Self.joinTranscripts(prefixTranscript, text)
         guard !combined.isEmpty else { return }
         onPartial?(combined)
-        guard let config = activeConfig,
+        guard isCompleted,
+              let config = activeConfig,
               let cleaner = speculativeCleaner,
               config.speculativeHeadStartEnabled,
               config.transcribeCleanup,
-              combined.count >= 4 else {
+              combined.count >= 12 else {
             return
         }
         let llmKey = activeLLMKey
-        // When a turn completes (every ~6.5–11s on continuous speech or 250ms breath),
-        // kick off background cleanup right away so long monologues arrive pre-cleaned.
-        let delay: Duration = isCompleted ? .milliseconds(80) : .milliseconds(450)
+        // Each completed ASR turn (~250ms breath or 6.5–11s soft-commit) advances the
+        // chained incremental cleaner in the background, cleaning ONLY the new delta
+        // instead of re-cleaning the entire monologue from scratch.
+        let completedOnly = Self.joinTranscripts(prefixTranscript, realtimeStreamer?.completedText ?? text)
+        guard completedOnly.count >= 12 else { return }
         speculativeDebounceTask?.cancel()
         speculativeDebounceTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await Task.sleep(for: .milliseconds(60))
             guard !Task.isCancelled, self != nil else { return }
-            cleaner.speculate(text: combined) {
-                await Self.maybeProcessLLM(speech: combined, feature: .transcribe, config: config, apiKey: llmKey)
-            }
+            cleaner.enqueue(
+                targetRaw: completedOnly,
+                cleanFull: { raw in
+                    await Self.maybeProcessLLM(speech: raw, feature: .transcribe, config: config, apiKey: llmKey)
+                },
+                cleanTail: { prefix, tail in
+                    await Self.maybeProcessTailLLM(cleanedPrefix: prefix, rawTail: tail, config: config, apiKey: llmKey)
+                },
+                joinCleaned: { a, b in Self.joinCleaned(a, b) },
+                hasRetractionCue: { tail in Self.hasRetractionCue(tail) }
+            )
         }
     }
 
@@ -1273,14 +1273,26 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     }
 }
 
-/// Lightweight in-keyboard speculative cleaner mirroring `VoxtKit.SpeculativeCleaner`
-/// so pause-time and stop-time LLM cleanup overlaps with OpenAI Realtime ASR.
+/// Chained incremental speculative cleaner:
+/// - Cleans completed ASR turns sequentially in small ~20–60 char deltas while the user
+///   is still speaking (O(delta) per turn instead of re-cleaning all 1..N turns from scratch).
+/// - By Stop, turns 1..(N-1) are already cleaned and settled in RAM, so `resolveOrPrefix`
+///   only cleans the tiny remaining tail (~500–700 ms) — or returns instantaneously (`0 ms`)
+///   when the final transcript matches `settledRaw`.
 private final class KeyboardSpeculativeCleaner: @unchecked Sendable {
     typealias Outcome = (text: String, status: String, model: String)
 
-    private struct Entry {
-        let guessed: String
-        let task: Task<Outcome?, Never>
+    enum ResolveResult {
+        case exact(Outcome)
+        case prefix(cleanedPrefix: String, rawTail: String, model: String)
+        case none
+    }
+
+    private struct WorkFns {
+        let cleanFull: @Sendable (String) async -> Outcome
+        let cleanTail: @Sendable (String, String) async -> Outcome
+        let joinCleaned: @Sendable (String, String) -> String
+        let hasRetractionCue: @Sendable (String) -> Bool
     }
 
     private static let latinFillers: Set<String> = [
@@ -1291,76 +1303,144 @@ private final class KeyboardSpeculativeCleaner: @unchecked Sendable {
     ]
 
     private let lock = NSLock()
-    private let maxInFlight = 3
-    private var entries: [Entry] = []
+    private var settledRaw: String = ""
+    private var settledCleaned: String = ""
+    private var settledModel: String = ""
+    private var inFlightTarget: String?
+    private var inFlightTask: Task<Void, Never>?
+    private var queuedTarget: String?
+    private var workFns: WorkFns?
+    private var cancelled = false
 
-    func speculate(text: String, work: @escaping @Sendable () async -> Outcome) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    func enqueue(
+        targetRaw: String,
+        cleanFull: @escaping @Sendable (String) async -> Outcome,
+        cleanTail: @escaping @Sendable (String, String) async -> Outcome,
+        joinCleaned: @escaping @Sendable (String, String) -> String,
+        hasRetractionCue: @escaping @Sendable (String) -> Bool
+    ) {
+        let trimmed = targetRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var evicted: Task<Outcome?, Never>?
         lock.withLock {
-            if entries.contains(where: { Self.canReuse(guessed: $0.guessed, final: trimmed) }) {
-                return
+            guard !cancelled else { return }
+            workFns = WorkFns(
+                cleanFull: cleanFull,
+                cleanTail: cleanTail,
+                joinCleaned: joinCleaned,
+                hasRetractionCue: hasRetractionCue
+            )
+            // Ignore duplicates or shorter revisions of what is already settled/in-flight.
+            if Self.canReuse(guessed: settledRaw, final: trimmed) { return }
+            if let cur = inFlightTarget, Self.canReuse(guessed: cur, final: trimmed) { return }
+            queuedTarget = trimmed
+            if inFlightTask == nil {
+                startNextLocked()
             }
-            if entries.count >= maxInFlight {
-                evicted = entries.removeFirst().task
-            }
-            let task = Task<Outcome?, Never> {
-                let res = await work()
-                guard !Task.isCancelled else { return nil }
-                return res.status == "ok" ? res : nil
-            }
-            entries.append(Entry(guessed: trimmed, task: task))
         }
-        evicted?.cancel()
     }
 
-    enum ResolveResult {
-        case exact(Outcome)
-        case prefix(cleanedPrefix: String, rawTail: String, model: String)
-        case none
+    private func startNextLocked() {
+        guard !cancelled, let target = queuedTarget, let fns = workFns else { return }
+        queuedTarget = nil
+
+        let baseRaw = settledRaw
+        let baseCleaned = settledCleaned
+
+        // Decide whether to clean a small incremental delta or an initial chunk.
+        let isIncremental = !baseRaw.isEmpty && !baseCleaned.isEmpty && target.hasPrefix(baseRaw)
+        let delta: String
+        if isIncremental {
+            delta = String(target.dropFirst(baseRaw.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if delta.isEmpty || fns.hasRetractionCue(delta) {
+                // Keep settled prefix intact; Stop will handle retraction with full context.
+                return
+            }
+        } else {
+            delta = target
+        }
+
+        inFlightTarget = target
+        inFlightTask = Task<Void, Never> { [weak self] in
+            let res: Outcome
+            if isIncremental {
+                res = await fns.cleanTail(baseCleaned, delta)
+            } else {
+                res = await fns.cleanFull(delta)
+            }
+            guard let self else { return }
+            self.lock.withLock {
+                defer {
+                    self.inFlightTarget = nil
+                    self.inFlightTask = nil
+                    if !self.cancelled, self.queuedTarget != nil {
+                        self.startNextLocked()
+                    }
+                }
+                guard !self.cancelled, !Task.isCancelled, res.status == "ok", !res.text.isEmpty else { return }
+                if isIncremental && self.settledRaw == baseRaw {
+                    self.settledRaw = target
+                    self.settledCleaned = fns.joinCleaned(baseCleaned, res.text)
+                    self.settledModel = res.model
+                } else if !isIncremental && self.settledRaw.isEmpty {
+                    self.settledRaw = target
+                    self.settledCleaned = res.text
+                    self.settledModel = res.model
+                }
+            }
+        }
     }
 
     func resolveOrPrefix(finalText: String) async -> ResolveResult {
         let trimmedFinal = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let (exactTask, prefixCandidate, stale): (Task<Outcome?, Never>?, (guessed: String, task: Task<Outcome?, Never>)?, [Task<Outcome?, Never>]) = lock.withLock {
-            var exact: Task<Outcome?, Never>?
-            var bestPrefix: (guessed: String, task: Task<Outcome?, Never>)?
-            var toCancel: [Task<Outcome?, Never>] = []
-            for entry in entries.reversed() {
-                if exact == nil && Self.canReuse(guessed: entry.guessed, final: trimmedFinal) {
-                    exact = entry.task
-                } else if exact == nil && bestPrefix == nil && entry.guessed.count >= 60 && trimmedFinal.hasPrefix(entry.guessed) {
-                    bestPrefix = (entry.guessed, entry.task)
-                } else {
-                    toCancel.append(entry.task)
+        let pendingToWait: Task<Void, Never>? = lock.withLock {
+            // Stop starting any further queued background chunks.
+            queuedTarget = nil
+            if let task = inFlightTask, let target = inFlightTarget {
+                if Self.canReuse(guessed: target, final: trimmedFinal) || trimmedFinal.hasPrefix(target) {
+                    return task
                 }
+                task.cancel()
             }
-            if exact != nil, let bp = bestPrefix {
-                toCancel.append(bp.task)
-                bestPrefix = nil
+            return nil
+        }
+        // Wait at most for the single small in-flight delta (already running in background).
+        if let pendingToWait {
+            await pendingToWait.value
+        }
+
+        let (raw, cleaned, model): (String, String, String) = lock.withLock {
+            cancelled = true
+            inFlightTask?.cancel()
+            inFlightTask = nil
+            inFlightTarget = nil
+            queuedTarget = nil
+            return (settledRaw, settledCleaned, settledModel)
+        }
+
+        guard !cleaned.isEmpty, !raw.isEmpty else { return .none }
+        if Self.canReuse(guessed: raw, final: trimmedFinal) {
+            return .exact((text: cleaned, status: "ok", model: model))
+        }
+        if raw.count >= 20 && trimmedFinal.hasPrefix(raw) {
+            let tail = String(trimmedFinal.dropFirst(raw.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if tail.isEmpty {
+                return .exact((text: cleaned, status: "ok", model: model))
             }
-            entries.removeAll()
-            return (exact, bestPrefix, toCancel)
-        }
-        for t in stale { t.cancel() }
-        if let exactTask, let outcome = await exactTask.value, outcome.status == "ok", !outcome.text.isEmpty {
-            return .exact(outcome)
-        }
-        if let prefixCandidate, let outcome = await prefixCandidate.task.value, outcome.status == "ok", !outcome.text.isEmpty {
-            let tail = String(trimmedFinal.dropFirst(prefixCandidate.guessed.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            return .prefix(cleanedPrefix: outcome.text, rawTail: tail, model: outcome.model)
+            return .prefix(cleanedPrefix: cleaned, rawTail: tail, model: model)
         }
         return .none
     }
 
     func cancelAll() {
-        let all: [Task<Outcome?, Never>] = lock.withLock {
-            let tasks = entries.map(\.task)
-            entries.removeAll()
-            return tasks
+        let task: Task<Void, Never>? = lock.withLock {
+            cancelled = true
+            queuedTarget = nil
+            inFlightTarget = nil
+            let t = inFlightTask
+            inFlightTask = nil
+            return t
         }
-        for t in all { t.cancel() }
+        task?.cancel()
     }
 
     private static func canReuse(guessed: String, final: String) -> Bool {
