@@ -919,10 +919,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         } else if usingPrediction, let prediction {
             // OpenAI Predicted Outputs accelerates speculative decoding 2x-4x on matching dictation spans.
             // OpenAI API rejects max_tokens / max_completion_tokens when `prediction` is attached.
-            payload["temperature"] = 0.1
+            payload["temperature"] = 0.125
             payload["prediction"] = ["type": "content", "content": prediction]
         } else {
-            payload["temperature"] = 0.1
+            payload["temperature"] = 0.125
             payload["max_tokens"] = 2048
         }
         var req = URLRequest(url: url, timeoutInterval: 20)

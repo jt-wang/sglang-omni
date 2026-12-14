@@ -244,35 +244,66 @@ final class KeyboardRealtimeStreamer: @unchecked Sendable {
         case wait(ws: URLSessionWebSocketTask, sendCommit: Bool)
     }
 
+    private struct SessionUpdateMessage: Encodable {
+        struct Session: Encodable {
+            struct Audio: Encodable {
+                struct Input: Encodable {
+                    struct Format: Encodable {
+                        let type: String
+                        let rate: Int
+                    }
+                    struct NoiseReduction: Encodable {
+                        let type: String
+                    }
+                    struct Transcription: Encodable {
+                        let model: String
+                        let language: String?
+                        let prompt: String?
+                    }
+                    struct TurnDetection: Encodable {
+                        let type: String
+                        let threshold: Double
+                        let prefix_padding_ms: Int
+                        let silence_duration_ms: Int
+                    }
+                    let format: Format
+                    let noise_reduction: NoiseReduction
+                    let transcription: Transcription
+                    let turn_detection: TurnDetection
+                }
+                let input: Input
+            }
+            let type: String
+            let audio: Audio
+        }
+        let type: String
+        let session: Session
+    }
+
     private func sendSessionUpdate(_ ws: URLSessionWebSocketTask) {
-        var transcription: [String: Any] = ["model": model]
-        if let language { transcription["language"] = language }
-        if let prompt { transcription["prompt"] = prompt }
-        let payload: [String: Any] = [
-            "type": "session.update",
-            "session": [
-                "type": "transcription",
-                "audio": [
-                    "input": [
-                        "format": [
-                            "type": "audio/pcm",
-                            "rate": Self.realtimeSampleRate,
-                        ],
-                        "noise_reduction": [
-                            "type": "near_field",
-                        ],
-                        "transcription": transcription,
-                        "turn_detection": [
-                            "type": "server_vad",
-                            "threshold": 0.45,
-                            "prefix_padding_ms": 250,
-                            "silence_duration_ms": 450,
-                        ],
-                    ],
-                ],
-            ],
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+        // Use a binary-exact IEEE 754 threshold (7/16 = 0.4375) and typed JSONEncoder
+        // so iOS Foundation never emits a 17-decimal-place float like 0.45000000000000001,
+        // which OpenAI Realtime rejects with `decimal_max_decimal_places_exceeded`.
+        let message = SessionUpdateMessage(
+            type: "session.update",
+            session: .init(
+                type: "transcription",
+                audio: .init(
+                    input: .init(
+                        format: .init(type: "audio/pcm", rate: Self.realtimeSampleRate),
+                        noise_reduction: .init(type: "near_field"),
+                        transcription: .init(model: model, language: language, prompt: prompt),
+                        turn_detection: .init(
+                            type: "server_vad",
+                            threshold: 0.4375,
+                            prefix_padding_ms: 250,
+                            silence_duration_ms: 450
+                        )
+                    )
+                )
+            )
+        )
+        guard let data = try? JSONEncoder().encode(message),
               let json = String(data: data, encoding: .utf8) else {
             markFailed("marshal_init")
             return
