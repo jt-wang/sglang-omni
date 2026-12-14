@@ -94,7 +94,8 @@
 "The language model returned an empty answer." = "语言模型返回了空回答。";
 "Type or paste the text first." = "请先写下或粘贴文本。";
 "Cancel" = "取消";
-"Speak, or type below, and Voxt translates it into %@." = "说话或在下方写下文字，Voxt 会翻译成%@。";
+"Translate to" = "翻译为";
+"Speak or type below to translate." = "说话或在下方写下文字，Voxt 会为你翻译。";
 "Paste a text and say what to do with it, or just say what to write." = "粘贴一段文本并说出要怎么改，或者直接说要写什么。";
 "Say what to change in the answer." = "说出要对回答做什么修改。";
 "Text to translate (optional)" = "要翻译的文本（可不填）";

@@ -232,43 +232,55 @@ struct VoiceView: View {
 
     private var composerSection: some View {
         VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
-            HStack(spacing: VoxtSpacing.sp2) {
-                if session.feature == .translate {
-                    Text(L("Speak, or type below, and Voxt translates it into %@.", model.languageName(model.settings.translate.targetLanguage)))
-                        .voxtText(.footnote)
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
+            if session.feature == .translate {
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
                     if !model.languages.isEmpty {
-                        Menu {
-                            ForEach(model.languages) { language in
-                                Button {
-                                    model.settings.translate.targetLanguage = language.code
-                                } label: {
-                                    if language.code == model.settings.translate.targetLanguage {
-                                        Label(language.displayName(chinese: showsChinese), systemImage: "checkmark")
-                                    } else {
-                                        Text(language.displayName(chinese: showsChinese))
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            Text(L("Translate to"))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+
+                            Spacer(minLength: 0)
+
+                            Menu {
+                                ForEach(model.languages) { language in
+                                    Button {
+                                        model.settings.translate.targetLanguage = language.code
+                                    } label: {
+                                        if language.code == model.settings.translate.targetLanguage {
+                                            Label(language.displayName(chinese: showsChinese), systemImage: "checkmark")
+                                        } else {
+                                            Text(language.displayName(chinese: showsChinese))
+                                        }
                                     }
                                 }
+                            } label: {
+                                VoxtActionChip(
+                                    model.languageName(model.settings.translate.targetLanguage),
+                                    trailingSymbol: "chevron.down",
+                                    style: .outlined
+                                )
                             }
-                        } label: {
-                            VoxtActionChip(
-                                model.languageName(model.settings.translate.targetLanguage),
-                                trailingSymbol: "chevron.down",
-                                style: .outlined
-                            )
+                            .disabled(session.isBusy)
                         }
-                        .disabled(session.isBusy)
                     }
-                } else {
-                    Text(session.turns.isEmpty
-                         ? L("Paste a text and say what to do with it, or just say what to write.")
-                         : L("Say what to change in the answer."))
+
+                    Text(L("Speak or type below to translate."))
                         .voxtText(.footnote)
                         .foregroundStyle(theme.colors.textSecondary.color)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            } else {
+                Text(session.turns.isEmpty
+                     ? L("Paste a text and say what to do with it, or just say what to write.")
+                     : L("Say what to change in the answer."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if session.feature == .translate || session.turns.isEmpty {

@@ -343,6 +343,64 @@ import AppKit
 
         try renderPNG(preview, width: 390, height: 420, dark: false, name: "beta-fixes-390-light.png")
         try renderPNG(preview, width: 390, height: 420, dark: true, name: "beta-fixes-390-dark.png")
+
+        // Visual verification of Translate header invariance across short, medium, and long target languages.
+        let translatePreview = VStack(alignment: .leading, spacing: 18) {
+            ForEach(["英语", "阿拉伯语", "西班牙语（墨西哥）", "葡萄牙语（巴西）"], id: \.self) { langLabel in
+                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        Text("翻译为")
+                            .voxtText(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        VoxtActionChip(langLabel, trailingSymbol: "chevron.down", style: .outlined)
+                    }
+                    Text("说话或在下方写下文字，Voxt 会为你翻译。")
+                        .voxtText(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color.gray.opacity(0.08)))
+            }
+        }
+        .padding(16)
+
+        try renderPNG(translatePreview, width: 390, height: 440, dark: false, name: "translate-header-390-light.png")
+        try renderPNG(translatePreview, width: 390, height: 440, dark: true, name: "translate-header-390-dark.png")
+    }
+
+    @Test @MainActor func translateHeaderHeightIsInvariantAcrossTargetLanguages() {
+        // Switching target language (short vs long localized names) must never cause
+        // the Translate header text to reflow onto different line counts or shift layout vertically.
+        for width: CGFloat in [375, 390, 440] {
+            var measuredHeights: [CGFloat] = []
+            for label in ["英语", "阿拉伯语", "塞尔维亚语", "葡萄牙语（巴西）", "English", "Portuguese (Brazil)"] {
+                let header = VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        Text("翻译为")
+                            .voxtText(.footnote)
+                        Spacer(minLength: 0)
+                        VoxtActionChip(label, trailingSymbol: "chevron.down", style: .outlined)
+                    }
+                    Text("说话或在下方写下文字，Voxt 会为你翻译。")
+                        .voxtText(.footnote)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 16)
+                .frame(width: width)
+                .voxtThemed()
+                let size = NSHostingView(rootView: header).fittingSize
+                measuredHeights.append(size.height)
+            }
+            let minH = measuredHeights.min() ?? 0
+            let maxH = measuredHeights.max() ?? 0
+            #expect(maxH - minH < 1.0, Comment(rawValue: "Translate header height drifted (\(minH)...\(maxH)) at \(Int(width))pt"))
+        }
     }
     #endif
 }

@@ -94,7 +94,8 @@
 "The language model returned an empty answer." = "The language model returned an empty answer.";
 "Type or paste the text first." = "Type or paste the text first.";
 "Cancel" = "Cancel";
-"Speak, or type below, and Voxt translates it into %@." = "Speak, or type below, and Voxt translates it into %@.";
+"Translate to" = "Translate to";
+"Speak or type below to translate." = "Speak or type below to translate.";
 "Paste a text and say what to do with it, or just say what to write." = "Paste a text and say what to do with it, or just say what to write.";
 "Say what to change in the answer." = "Say what to change in the answer.";
 "Text to translate (optional)" = "Text to translate (optional)";
