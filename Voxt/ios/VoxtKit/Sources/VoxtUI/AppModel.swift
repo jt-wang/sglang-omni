@@ -633,13 +633,31 @@ public final class AppModel: ObservableObject {
         refreshHistoryState(resetPagination: true)
     }
 
-    /// Removes every saved transcript AND every unsent take from History.
+    /// Removes every saved transcript AND every unsent take from History while preserving
+    /// lifetime cumulative `voiceInsights` milestones.
     func clearAllHistory() {
         let unsentIDs = Set(unsent.map(\.id))
         clearHistory()
         if !unsentIDs.isEmpty {
             deleteUnsent(unsentIDs)
         }
+    }
+
+    /// Permanently wipes all history transcripts, all saved/unsent audio recordings,
+    /// diagnostic logs, AND lifetime cumulative `voiceInsights` milestones.
+    /// Keeps model settings, dictionary, and API keys intact.
+    public func resetAllData() {
+        let unsentIDs = Set(unsent.map(\.id))
+        _ = try? historyStore.clear()
+        try? historyStore.resetLifetimeStats()
+        takes.deleteAll()
+        for id in unsentIDs {
+            dictation?.forget(id)
+        }
+        dictation?.clearResult()
+        clearDiagnostics()
+        unsent = takes.takes()
+        refreshHistoryState(resetPagination: true)
     }
 
     func hasAudio(for entry: HistoryEntry) -> Bool {

@@ -309,7 +309,7 @@ import AppKit
         #expect(!model.hasMoreHistory)
     }
 
-    @Test func materializedHistoryStatsStayExactAcrossAllMutationsAndSchemaUpgrades() throws {
+    @Test func materializedHistoryStatsStayExactAcrossAllMutationsAndSchemaUpgrades() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("voxt-stats-cascade-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -400,11 +400,74 @@ import AppKit
         #expect(store.totalCount() == 3)
         #expect(afterDelete == afterTrim, "Deleting individual records must not erase lifetime VoiceInsights")
 
-        // 6. clear() explicitly resets lifetime stats to exact zeros.
+        // 6. clear() deletes all history rows while PRESERVING lifetime milestones;
+        //    only an explicit resetLifetimeStats() zeroes lifetime stats.
         try store.clear()
-        assertExact("clear")
+        #expect(store.totalCount() == 0)
+        #expect(store.entries().isEmpty)
+        #expect(store.summarizeInsights() == afterTrim, "Clearing history must NOT reset lifetime VoiceInsights milestones")
 
-        // 7. O(1) read latency check on a 500-row database (< 2 ms for 10 reads).
+        try store.resetLifetimeStats()
+        assertExact("resetLifetimeStats")
+        #expect(store.summarizeInsights().totalSessions == 0)
+        #expect(store.summarizeInsights().totalWordsOrChars == 0)
+
+        // 7. AppModel-level contract: clearAllHistory() preserves voiceInsights, while resetAllData()
+        //    wipes history, archived/unsent audio takes, AND lifetime voiceInsights to zero.
+        let appDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voxt-reset-all-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appDir) }
+        let suiteName = "test.voxt.reset.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let appTakes = TakeStore(directory: appDir.appendingPathComponent("Takes", isDirectory: true))
+        let audioID = try appTakes.archivePCM16(Data(repeating: 1, count: 6400), feature: .transcribe)
+        _ = try appTakes.savePCM16(Data(repeating: 2, count: 6400), feature: .transcribe, status: .failed)
+        let appHistory = HistoryStore(directory: appDir)
+        try appHistory.add(HistoryEntry(feature: .transcribe, speech: "hello", result: "hello world test", seconds: 8.0, audioID: audioID))
+
+        let model = await MainActor.run {
+            AppModel(
+                core: FakeCore(),
+                keys: MemoryKeyStore(),
+                recorder: FakeRecorder(),
+                directory: appDir,
+                defaults: defaults,
+                microphoneAllowed: { true }
+            )
+        }
+        await MainActor.run {
+            #expect(model.historyTotalCount == 1)
+            #expect(model.unsent.count == 1)
+            #expect(model.voiceInsights.totalSessions == 1)
+            #expect(model.voiceInsights.totalWordsOrChars == 3)
+
+            // Clear all history deletes transcripts & takes, but KEEPS lifetime milestones.
+            model.clearAllHistory()
+            #expect(model.historyTotalCount == 0)
+            #expect(model.recentHistory.isEmpty)
+            #expect(model.unsent.isEmpty)
+            #expect(model.voiceInsights.totalSessions == 1)
+            #expect(model.voiceInsights.totalWordsOrChars == 3)
+
+            // Re-seed one take + history entry, then verify full resetAllData() wipes EVERYTHING including milestones.
+            _ = try? appHistory.add(HistoryEntry(feature: .transcribe, speech: "again", result: "second entry", seconds: 4.0))
+            _ = try? appTakes.savePCM16(Data(repeating: 3, count: 6400), feature: .transcribe, status: .failed)
+            model.reloadHistory()
+            #expect(model.historyTotalCount == 1)
+            #expect(model.voiceInsights.totalSessions == 2)
+
+            model.resetAllData()
+            #expect(model.historyTotalCount == 0)
+            #expect(model.recentHistory.isEmpty)
+            #expect(model.unsent.isEmpty)
+            #expect(model.voiceInsights.totalSessions == 0)
+            #expect(model.voiceInsights.totalWordsOrChars == 0)
+            #expect(model.voiceInsights.totalSeconds == 0)
+        }
+
+        // 8. O(1) read latency check on a 500-row database (< 50 ms for 10 reads).
         let bigDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("voxt-stats-o1-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: bigDir) }

@@ -297,7 +297,7 @@ struct HistoryView: View {
                 confirmClearStep2 = true
             }
         } message: {
-            Text(L("This will remove all %d transcripts and saved recordings.", totalItemCount))
+            Text(L("This will remove all %d transcripts and saved recordings. Lifetime voice milestones are kept.", totalItemCount))
         }
         .alert(L("Confirm delete all?"), isPresented: $confirmClearStep2) {
             Button(L("Cancel"), role: .cancel) {}

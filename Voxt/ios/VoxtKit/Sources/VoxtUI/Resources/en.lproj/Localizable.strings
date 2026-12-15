@@ -306,7 +306,7 @@
 "Delete %d selected items?" = "Delete %d selected items?";
 "Delete %d items" = "Delete %d items";
 "Continue…" = "Continue…";
-"This will remove all %d transcripts and saved recordings." = "This will remove all %d transcripts and saved recordings.";
+"This will remove all %d transcripts and saved recordings. Lifetime voice milestones are kept." = "This will remove all %d transcripts and saved recordings. Lifetime voice milestones are kept.";
 "Confirm delete all?" = "Confirm delete all?";
 "All %d items will be permanently deleted and cannot be undone." = "All %d items will be permanently deleted and cannot be undone.";
 "Export" = "Export";
@@ -393,3 +393,14 @@
 "Last 2 hours" = "Last 2 hours";
 "Today" = "Today";
 "Transcription failed." = "Transcription failed.";
+
+/* Full Data & Milestones Reset */
+"Reset all data…" = "Reset all data…";
+"Clear history, recordings, and lifetime voice milestones" = "Clear history, recordings, and lifetime voice milestones";
+"Clearing history keeps your lifetime voice milestones. Only this reset zeroes your milestones too. Model settings and API keys are kept." = "Clearing history keeps your lifetime voice milestones. Only this reset zeroes your milestones too. Model settings and API keys are kept.";
+"Reset all voice data and milestones?" = "Reset all voice data and milestones?";
+"This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept.";
+"Permanently reset everything?" = "Permanently reset everything?";
+"All transcripts, audio recordings, and lifetime voice milestones will be permanently wiped to zero. This cannot be undone." = "All transcripts, audio recordings, and lifetime voice milestones will be permanently wiped to zero. This cannot be undone.";
+"Reset everything" = "Reset everything";
+"Reset complete" = "Reset complete";

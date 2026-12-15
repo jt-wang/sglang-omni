@@ -306,7 +306,7 @@
 "Delete %d selected items?" = "删除所选的 %d 条记录？";
 "Delete %d items" = "删除 %d 条";
 "Continue…" = "继续…";
-"This will remove all %d transcripts and saved recordings." = "这将清空全部 %d 条转录记录与已保存的录音。";
+"This will remove all %d transcripts and saved recordings. Lifetime voice milestones are kept." = "这将清空全部 %d 条转录记录与已保存录音，累计语音战绩仍会保留。";
 "Confirm delete all?" = "再次确认清空？";
 "All %d items will be permanently deleted and cannot be undone." = "全部 %d 条历史记录将被永久删除，且无法恢复。";
 "Export" = "导出";
@@ -393,3 +393,14 @@
 "Last 2 hours" = "最近 2 小时";
 "Today" = "今天";
 "Transcription failed." = "转录失败。";
+
+/* Full Data & Milestones Reset */
+"Reset all data…" = "重置全部数据与战绩…";
+"Clear history, recordings, and lifetime voice milestones" = "清空历史记录、录音与累计语音战绩";
+"Clearing history keeps your lifetime voice milestones. Only this reset zeroes your milestones too. Model settings and API keys are kept." = "在历史页清空记录时仍会保留累计语音战绩；只有在这里重置才会一并将战绩清零。模型配置与 API Key 不会被删除。";
+"Reset all voice data and milestones?" = "重置全部语音数据与战绩？";
+"This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept." = "此操作将永久删除全部历史记录、已保存录音、诊断日志，以及累计语音战绩（字数、时长与省下打字时间）。模型配置与 API Key 会保留。";
+"Permanently reset everything?" = "最后确认：彻底清零？";
+"All transcripts, audio recordings, and lifetime voice milestones will be permanently wiped to zero. This cannot be undone." = "全部历史记录、录音和累计语音战绩都将被永久清零且无法恢复，确定要继续吗？";
+"Reset everything" = "彻底重置";
+"Reset complete" = "已全部重置";

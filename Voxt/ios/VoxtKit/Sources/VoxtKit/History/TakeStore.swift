@@ -213,6 +213,38 @@ public final class TakeStore: @unchecked Sendable {
         }
     }
 
+    /// Removes every archived and unsent recording not currently claimed by an active capture.
+    public func deleteAll() {
+        lock.withLock {
+            guard directoryExists() else { return }
+            let db = try? ensureDBLocked()
+            var ids = Set<UUID>()
+            if let db, let stmt = try? db.prepare("SELECT id FROM takes;") {
+                while (try? stmt.stepRow()) == true {
+                    if let s = stmt.columnText(0), let id = UUID(uuidString: s) {
+                        ids.insert(id)
+                    }
+                }
+            }
+            if let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                for item in urls where item.pathExtension == "pcm" || item.pathExtension == "json" {
+                    let stem = item.deletingPathExtension().lastPathComponent
+                    if let id = UUID(uuidString: stem) {
+                        ids.insert(id)
+                    }
+                }
+            }
+            for id in ids where !inUse.contains(id) {
+                _ = removeLocked(id, db: db)
+            }
+            audioIDsCache = nil
+            unsentCache = nil
+            if let db {
+                cachedDataVersion = db.dataVersion()
+            }
+        }
+    }
+
     func claim(_ id: UUID) -> Bool { lock.withLock { inUse.insert(id).inserted } }
 
     func release(_ id: UUID) { _ = lock.withLock { inUse.remove(id) } }

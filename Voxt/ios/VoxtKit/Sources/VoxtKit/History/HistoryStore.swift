@@ -443,7 +443,7 @@ public final class HistoryStore: @unchecked Sendable {
             }
             if !ids.isEmpty {
                 // Deleting individual history rows preserves lifetime cumulative `history_stats`;
-                // only an explicit `clear()` resets lifetime speaking milestones.
+                // only an explicit `resetLifetimeStats()` resets lifetime speaking milestones.
                 try db.withTransaction {
                     let stmt = try db.prepare("DELETE FROM history WHERE id = ?;")
                     for id in ids {
@@ -460,6 +460,9 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Removes all rows from the `history` table while intentionally preserving lifetime
+    /// cumulative `history_stats` (`VoiceInsights` milestones). Call `resetLifetimeStats()`
+    /// explicitly when performing a full data & milestone reset.
     @discardableResult
     public func clear() throws -> [HistoryEntry] {
         try lock.withLock {
@@ -469,11 +472,25 @@ public final class HistoryStore: @unchecked Sendable {
             }
             try db.withTransaction {
                 try db.exec("DELETE FROM history;")
-                try resetStatsRowLocked(db: db)
             }
             cached = []
             cachedDataVersion = db.dataVersion()
             return []
+        }
+    }
+
+    /// Permanently zeroes the materialized lifetime `history_stats` row (`VoiceInsights` milestones).
+    /// Separate from `clear()` so deleting or clearing history transcripts never wipes lifetime milestones.
+    public func resetLifetimeStats() throws {
+        try lock.withLock {
+            let db = try ensureDBLocked()
+            if fileExists(legacyURL) {
+                _ = try migrateLegacyJSONLocked(db: db, moveCorruptAside: true)
+            }
+            try db.withTransaction {
+                try resetStatsRowLocked(db: db)
+            }
+            cachedDataVersion = db.dataVersion()
         }
     }
 

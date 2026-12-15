@@ -57,12 +57,14 @@ struct VoiceView: View {
                     }
 
                     if shouldShowLatestCard {
-                        if model.historyTotalCount > 0 {
+                        if model.voiceInsights.totalSessions > 0 {
                             VoiceInsightsCard(
                                 entries: model.recentHistory,
                                 language: model.settings.general.language,
                                 insights: model.voiceInsights
                             )
+                        }
+                        if !model.recentHistory.isEmpty {
                             recentNotesCard(model.recentHistory)
                         } else {
                             emptyTranscriptCard

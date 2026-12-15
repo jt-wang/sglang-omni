@@ -16,6 +16,9 @@ struct SettingsView: View {
     @State private var versionTapCount = 0
     @State private var lastVersionTap = Date.distantPast
     @State private var developerUnlockedNotice = false
+    @State private var confirmResetStep1 = false
+    @State private var confirmResetStep2 = false
+    @State private var resetCompletedNotice = false
     @Environment(\.voxtTheme) private var theme
 
     private var query: String {
@@ -69,8 +72,17 @@ struct SettingsView: View {
         matches(L("Open source licenses"), L("Version"), "license", "open source", "acknowledgements", "version", "开源", "协议", "致谢", "版本")
     }
 
+    private var showResetSection: Bool {
+        matches(
+            L("Reset all data…"),
+            L("Clear history, recordings, and lifetime voice milestones"),
+            "reset", "clear", "erase", "wipe", "milestone", "stats", "insights", "data",
+            "重置", "清空", "清零", "战绩", "里程碑", "数据"
+        )
+    }
+
     private var hasAnyMatch: Bool {
-        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection || showICloudSection || showDeveloperSection || showDiagnosticsSection || showAboutSection
+        showPipelineSection || showFeaturesSection || showLanguagesSection || showDictionarySection || showICloudSection || showDeveloperSection || showDiagnosticsSection || showResetSection || showAboutSection
     }
 
     var body: some View {
@@ -400,6 +412,37 @@ struct SettingsView: View {
                 }
             }
 
+            if showResetSection {
+                Section {
+                    Button(role: .destructive) {
+                        VoxtHaptics.selection()
+                        confirmResetStep1 = true
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L("Reset all data…"))
+                                    .voxtText(.body)
+                                    .foregroundStyle(.red)
+                                Text(resetCompletedNotice
+                                     ? L("Reset complete")
+                                     : L("Clear history, recordings, and lifetime voice milestones"))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("settings.resetAllData")
+                } footer: {
+                    Text(L("Clearing history keeps your lifetime voice milestones. Only this reset zeroes your milestones too. Model settings and API keys are kept."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             if showAboutSection {
                 Section {
                     if query.isEmpty || matches(L("Open source licenses"), "license", "open source", "acknowledgements", "开源", "协议", "致谢") {
@@ -453,6 +496,31 @@ struct SettingsView: View {
         .searchable(text: $search, prompt: L("Search settings"))
         .navigationTitle(L("Settings"))
         .onDisappear { AppModel.removeExports() }
+        .confirmationDialog(
+            L("Reset all voice data and milestones?"),
+            isPresented: $confirmResetStep1,
+            titleVisibility: .visible
+        ) {
+            Button(L("Continue…"), role: .destructive) {
+                confirmResetStep2 = true
+            }
+        } message: {
+            Text(L("This permanently deletes all transcripts, saved audio recordings, diagnostic logs, and your lifetime voice milestones. Model settings and API keys are kept."))
+        }
+        .alert(L("Permanently reset everything?"), isPresented: $confirmResetStep2) {
+            Button(L("Cancel"), role: .cancel) {}
+            Button(L("Reset everything"), role: .destructive) {
+                model.resetAllData()
+                VoxtHaptics.lightImpact()
+                resetCompletedNotice = true
+                Task {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    resetCompletedNotice = false
+                }
+            }
+        } message: {
+            Text(L("All transcripts, audio recordings, and lifetime voice milestones will be permanently wiped to zero. This cannot be undone."))
+        }
         #if os(iOS)
         .sheet(isPresented: Binding(
             get: { exportedLibraryURL != nil },
