@@ -50,9 +50,12 @@ type Client struct {
 	Basic bool
 	// Sleep waits before a retry (tests replace it).
 	Sleep func(time.Duration)
+	// realtimeEndpoint overrides the Realtime WebSocket URL in tests.
+	realtimeEndpoint string
 }
 
 var _ asr.FileTranscriber = (*Client)(nil)
+var _ asr.Streamer = (*Client)(nil)
 
 // New checks cfg and returns a client. The endpoint may be the full
 // transcription URL or an API root ending in /v1 (…/audio/transcriptions
@@ -98,9 +101,15 @@ func Endpoint(raw string) string {
 	return base
 }
 
-// Caps: an upload of at most 25 MB with a prompt; hints go into it.
+// Caps: an upload of at most 25 MB with a prompt, plus live Realtime
+// Transcription WebSocket streaming when targeting OpenAI's own host.
 func (c *Client) Caps() asr.Caps {
-	return asr.Caps{File: true, Prompt: true, MaxBytes: MaxBytes}
+	return asr.Caps{
+		File:     true,
+		Stream:   c.supportsRealtime(),
+		Prompt:   true,
+		MaxBytes: MaxBytes,
+	}
 }
 
 // Model is the model the client asks for.
@@ -152,6 +161,7 @@ func (c *Client) transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 // language and prompt when there are any.
 func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
 	var b bytes.Buffer
+	b.Grow(len(audio) + 1024)
 	w := multipart.NewWriter(&b)
 	h := textproto.MIMEHeader{}
 	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, name))

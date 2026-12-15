@@ -38,6 +38,56 @@ public protocol CoreService: Sendable {
     func presets() async throws -> [Preset]
     func speechPresets() async throws -> [SpeechPreset]
     func languages() async throws -> [Language]
+    func warmup(_ request: WarmupRequest) async throws -> WarmupResult
+    func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult
+    func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult
+    func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult
+    func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult
+    func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult
+    func composePrompts(_ request: ComposePromptsRequest) async throws -> ComposePromptsResult
+    /// Reads the library file at path (ios/voxtcore/library.go); a file
+    /// snippet whose trigger is one of snippets' to dictation takes its spelling.
+    func readLibrary(at path: String, snippets: [Snippet]) async throws -> Library
+    /// Writes library as a library file at path.
+    func writeLibrary(_ library: Library, to path: String) async throws
+}
+
+public extension CoreService {
+    func warmup(_ request: WarmupRequest) async throws -> WarmupResult {
+        WarmupResult(warmed: false, latencyMillis: 0)
+    }
+
+    func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult {
+        StreamStartResult(streaming: false, streamID: nil)
+    }
+
+    func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult {
+        StreamPushResult(bytesSent: 0, partial: nil)
+    }
+
+    func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult {
+        throw CoreError(code: CoreError.speech, message: "streaming not supported")
+    }
+
+    func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
+        StreamCancelResult(closed: false)
+    }
+
+    func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
+        AudioCleanResult(pcmBase64: request.pcmBase64)
+    }
+
+    func composePrompts(_ request: ComposePromptsRequest) async throws -> ComposePromptsResult {
+        ComposePromptsResult()
+    }
+
+    func readLibrary(at path: String, snippets: [Snippet]) async throws -> Library {
+        throw CoreError(code: CoreError.config, message: "library files not supported")
+    }
+
+    func writeLibrary(_ library: Library, to path: String) async throws {
+        throw CoreError(code: CoreError.config, message: "library files not supported")
+    }
 }
 
 /// The Go core over its C ABI. A call runs on a background queue (the C
@@ -74,6 +124,54 @@ public struct VoxtCore: CoreService {
     public func languages() async throws -> [Language] {
         try await call("languages", Empty())
     }
+
+    public func warmup(_ request: WarmupRequest) async throws -> WarmupResult {
+        try await call("warmup", request)
+    }
+
+    public func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult {
+        try await call("speech.stream.start", request)
+    }
+
+    public func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult {
+        try await call("speech.stream.push", request)
+    }
+
+    public func composePrompts(_ request: ComposePromptsRequest) async throws -> ComposePromptsResult {
+        try await call("compose.prompts", request)
+    }
+
+    public func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult {
+        try await call("speech.stream.finish", request)
+    }
+
+    public func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
+        try await call("speech.stream.cancel", request)
+    }
+
+    public func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
+        try await call("audio.clean", request)
+    }
+
+    public func readLibrary(at path: String, snippets: [Snippet]) async throws -> Library {
+        try await call("library.read", LibraryPath(path: path, snippets: snippets))
+    }
+
+    public func writeLibrary(_ library: Library, to path: String) async throws {
+        let _: Done = try await call("library.write", LibraryWrite(path: path, library: library))
+    }
+
+    struct LibraryPath: Encodable {
+        var path: String
+        var snippets: [Snippet]
+    }
+
+    struct LibraryWrite: Encodable {
+        var path: String
+        var library: Library
+    }
+
+    struct Done: Decodable {}
 
     struct Empty: Encodable {}
 
@@ -122,7 +220,7 @@ public struct VoxtCore: CoreService {
             return Data(#"{"error":{"code":"reply","message":"no reply"}}"#.utf8)
         }
         defer { VoxtCoreFree(reply) }
-        return Data(String(cString: reply).utf8)
+        return Data(bytes: reply, count: strlen(reply))
     }
 }
 

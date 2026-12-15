@@ -14,6 +14,12 @@ import VoxtBridge
 public final class DictationHost: ObservableObject {
     /// Whether the keyboard's session is on (the app holds the microphone).
     @Published public private(set) var active = false
+    /// Human-readable reason if the most recent activation failed; nil once active.
+    @Published public private(set) var lastError: String?
+    /// Invoked whenever the keyboard extension queues one or more learned dictionary suggestions.
+    public var onLearnedTerms: (([DictionarySuggestion]) -> Void)?
+    /// Invoked whenever the keyboard extension queues completed in-keyboard dictations for History.
+    public var onPendingHistory: (([(item: PendingKeyboardHistoryItem, pcm16: Data?)]) -> Void)?
 
     private let channel: DictationChannel
     /// The keyboard's: every change of it is the keyboard's.
@@ -26,7 +32,7 @@ public final class DictationHost: ObservableObject {
     /// counts, how long an idle held session stays open, and how long an
     /// unacknowledged answer stays on disk.
     var beat: Duration = .seconds(2)
-    private let beatLife: TimeInterval = 6
+    private let beatLife: TimeInterval = 10
     var idleTimeout: Duration = .seconds(300)
     var resultRetention: Duration = .seconds(15)
 
@@ -37,7 +43,16 @@ public final class DictationHost: ObservableObject {
     private var observation: DarwinObservation?
     private var heartbeat: Task<Void, Never>?
     private var turningOn: Task<Void, Never>?
+    private var activationGeneration: UInt = 0
+    private var pendingStart: Task<Void, Never>?
+    private var pendingStopAfterStart = false
     private var watching: Set<AnyCancellable> = []
+
+    deinit {
+        heartbeat?.cancel()
+        turningOn?.cancel()
+        pendingStart?.cancel()
+    }
 
     public init(channel: DictationChannel, session: VoiceSession, microphone: MicrophoneHolder,
                 microphoneAllowed: @escaping @Sendable () async -> Bool, describe: @escaping (SessionProblem) -> String) {
@@ -51,6 +66,7 @@ public final class DictationHost: ObservableObject {
         state = DictationState(phase: .off, resultID: channel.state()?.resultID ?? 0, command: lastCommand)
         session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
         session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
+        session.$liveTranscript.sink { [weak self] in self?.partialChanged($0) }.store(in: &watching)
         publish()
     }
 
@@ -65,29 +81,64 @@ public final class DictationHost: ObservableObject {
 
     /// Turns the keyboard's session on: holds the microphone and listens
     /// for commands. The app opening and the keyboard's link can ask
-    /// together: they share one turning on.
+    /// together: they share one turning on. If already marked active, re-verifies
+    /// the held microphone engine and immediately publishes a fresh heartbeat so
+    /// switching straight back to the keyboard never sees a stale state.
     public func activate() async {
-        guard !active else { return }
-        let turning = turningOn ?? Task { await self.turnOn() }
+        if let existing = turningOn {
+            await existing.value
+            return
+        }
+        if active {
+            do {
+                try await microphone.hold(onLost: { [weak self] in
+                    Task { @MainActor in self?.end() }
+                })
+                lastError = nil
+                if heartbeat == nil {
+                    startHeartbeat()
+                }
+                publish()
+                handleCommand()
+            } catch {
+                end()
+                fail(error as? RecorderError == .microphoneDenied ? .microphoneDenied : .other(error.localizedDescription))
+            }
+            return
+        }
+        let gen = activationGeneration
+        let turning = Task { [weak self] in
+            guard let self else { return }
+            defer { self.turningOn = nil }
+            await self.turnOn(generation: gen)
+        }
         turningOn = turning
         await turning.value
-        turningOn = nil
     }
 
-    private func turnOn() async {
+    private func turnOn(generation: UInt) async {
         guard await microphoneAllowed() else {
+            guard generation == activationGeneration else { return }
             fail(.microphoneDenied)
             return
         }
+        guard generation == activationGeneration else { return }
         do {
             try await microphone.hold(onLost: { [weak self] in
                 Task { @MainActor in self?.end() }
             })
         } catch {
+            guard generation == activationGeneration else { return }
             fail(error as? RecorderError == .microphoneDenied ? .microphoneDenied : .other(error.localizedDescription))
             return
         }
+        guard generation == activationGeneration else {
+            microphone.release()
+            return
+        }
         active = true
+        lastError = nil
+        DiagnosticsLog.shared.record(.keyboard, "keyboard.host.active")
         observation = channel.observe(.command) { [weak self] in
             Task { @MainActor in self?.handleCommand() }
         }
@@ -95,10 +146,17 @@ public final class DictationHost: ObservableObject {
         state.phase = .ready
         state.message = ""
         publish()
+        handleCommand()
     }
 
     /// Turns the keyboard's session off and lets the microphone go.
     public func end() {
+        activationGeneration &+= 1
+        turningOn?.cancel()
+        turningOn = nil
+        pendingStart?.cancel()
+        pendingStart = nil
+        pendingStopAfterStart = false
         guard active else { return }
         active = false
         if session.isBusy {
@@ -110,6 +168,8 @@ public final class DictationHost: ObservableObject {
         microphone.release()
         state.phase = .off
         state.level = 0
+        state.partial = nil
+        state.inputDevice = nil
         state.result = ""
         resultPublishedAt = nil
         state.message = "" // a last failure is not why it is off
@@ -135,6 +195,14 @@ public final class DictationHost: ObservableObject {
 
     /// Runs the keyboard's latest command, once, and drops acknowledged results from disk.
     func handleCommand() {
+        let learned = channel.drainLearnedTerms()
+        if !learned.isEmpty {
+            onLearnedTerms?(learned)
+        }
+        let queuedHistory = channel.drainPendingHistory()
+        if !queuedHistory.isEmpty {
+            onPendingHistory?(queuedHistory)
+        }
         var changed = false
         if !state.result.isEmpty && channel.acknowledgedResultID() >= state.resultID {
             state.result = ""
@@ -149,13 +217,18 @@ public final class DictationHost: ObservableObject {
         }
         lastCommand = command.id
         state.command = command.id
+        DiagnosticsLog.shared.record(.keyboard, "keyboard.command", fields: [
+            "id": "\(command.id)",
+            "action": command.action.rawValue,
+            "feature": command.feature?.rawValue ?? "none",
+        ])
         guard active else {
             publish()
             return
         }
         switch command.action {
         case .start:
-            if !session.isBusy {
+            if !session.isBusy && pendingStart == nil {
                 session.feature = .transcribe // until the stop names it
                 // Recording from now on: the keyboard must not read this
                 // command's id beside the last answer's phase.
@@ -164,7 +237,17 @@ public final class DictationHost: ObservableObject {
                 state.result = ""
                 resultPublishedAt = nil
                 state.message = ""
-                Task { await session.start() }
+                pendingStopAfterStart = false
+                pendingStart = Task { [weak self] in
+                    guard let self else { return }
+                    defer { self.pendingStart = nil }
+                    guard !Task.isCancelled else { return }
+                    await self.session.start()
+                    if self.pendingStopAfterStart {
+                        self.pendingStopAfterStart = false
+                        self.session.stop()
+                    }
+                }
             }
         case .stop:
             // The session reads the feature once the recording is recognised;
@@ -172,17 +255,29 @@ public final class DictationHost: ObservableObject {
             let feature = command.feature ?? .transcribe
             session.feature = feature == .translate ? .translate : .transcribe
             state.feature = feature
-            session.stop()
+            if pendingStart != nil && !session.isBusy {
+                pendingStopAfterStart = true
+            } else {
+                session.stop()
+            }
         case .cancel:
             if let feature = command.feature {
                 session.feature = feature == .translate ? .translate : .transcribe
                 state.feature = feature
             }
+            pendingStart?.cancel()
+            pendingStart = nil
+            pendingStopAfterStart = false
             state.result = ""
             resultPublishedAt = nil
             session.cancel() // back to ready, through sessionChanged
         case .retry:
             if !session.isBusy, let id = command.take {
+                state.phase = .processing
+                state.take = nil
+                state.result = ""
+                resultPublishedAt = nil
+                state.message = ""
                 Task { await session.retry(id) }
             }
         case .discard:
@@ -200,18 +295,25 @@ public final class DictationHost: ObservableObject {
         case .idle:
             state.phase = .ready
             state.take = session.kept
+            state.partial = nil
+            state.inputDevice = nil
         case .starting, .recording:
             state.phase = .recording
             state.take = nil
+            state.inputDevice = session.activeInputDevice
         case .recognizing, .composing:
             state.phase = .processing
             state.take = nil
+            state.partial = nil
+            state.inputDevice = nil
             state.result = ""
             resultPublishedAt = nil
             state.feature = session.feature == .translate ? .translate : .transcribe
             state.level = 0
         case .done:
             state.take = nil
+            state.partial = nil
+            state.inputDevice = nil
             // The session sets its result before its state.
             state.result = session.result
             state.resultID += 1
@@ -220,12 +322,23 @@ public final class DictationHost: ObservableObject {
             state.phase = .done
         case .failed(let problem):
             state.take = session.kept
+            state.partial = nil
+            state.inputDevice = nil
             state.message = describe(problem)
             state.phase = .failed
         }
         if state.phase != .done && state.phase != .failed {
             state.message = ""
         }
+        publish()
+    }
+
+    /// Passes the live streaming partial transcript on while recording.
+    private func partialChanged(_ text: String) {
+        guard active, state.phase == .recording else { return }
+        let next = text.isEmpty ? nil : text
+        guard state.partial != next else { return }
+        state.partial = next
         publish()
     }
 
@@ -240,8 +353,10 @@ public final class DictationHost: ObservableObject {
     }
 
     private func fail(_ problem: SessionProblem) {
+        let message = describe(problem)
+        lastError = message
         state.phase = .off
-        state.message = describe(problem)
+        state.message = message
         publish()
     }
 
@@ -260,6 +375,10 @@ public final class DictationHost: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: beat)
                 guard let self, !Task.isCancelled else { return }
+                // Poll command.json on each heartbeat so a coalesced/dropped Darwin
+                // notification can never leave the keyboard stuck in Transcribing.
+                self.handleCommand()
+                guard self.active else { return }
                 if self.session.isBusy || self.lastCommand != seenCommand {
                     idleSince = clock.now
                     seenCommand = self.lastCommand

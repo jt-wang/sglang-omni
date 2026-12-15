@@ -114,7 +114,9 @@ final class FakeSpeech: SpeechEngine, @unchecked Sendable {
 
 final class FakeCore: CoreService, @unchecked Sendable {
     var answer = ProcessResult(text: "done", latencyMillis: 1)
+    var speechText = "remote"
     var error: Error?
+    var delay: Duration?
     /// When set, process waits until the task is cancelled.
     var hang = false
     private let lock = NSLock()
@@ -127,6 +129,9 @@ final class FakeCore: CoreService, @unchecked Sendable {
 
     func process(_ request: ProcessRequest) async throws -> ProcessResult {
         lock.withLock { received.append(request) }
+        if let delay {
+            try await Task.sleep(for: delay)
+        }
         if hang {
             while !Task.isCancelled {
                 await Task.yield()
@@ -141,7 +146,10 @@ final class FakeCore: CoreService, @unchecked Sendable {
 
     func transcribe(_ request: SpeechRequest) async throws -> SpeechResult {
         lock.withLock { receivedSpeech.append(request) }
-        return SpeechResult(text: "remote", latencyMillis: 1)
+        if let delay {
+            try await Task.sleep(for: delay)
+        }
+        return SpeechResult(text: speechText, latencyMillis: 1)
     }
 
     func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
@@ -159,6 +167,15 @@ func scratchDirectory() -> URL {
 
 /// Moves a take's metadata date back in time, as a launch weeks later would see it.
 func ageTake(_ id: UUID, in directory: URL, by seconds: TimeInterval) throws {
+    let dbURL = directory.appendingPathComponent("takes.sqlite3")
+    if FileManager.default.fileExists(atPath: dbURL.path) {
+        let db = try SQLiteDatabase(url: dbURL)
+        let stmt = try db.prepare("UPDATE takes SET date = date - ? WHERE id = ?;")
+        stmt.bind(1, double: seconds)
+        stmt.bind(2, text: id.uuidString)
+        try stmt.stepDone()
+        return
+    }
     let url = directory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
     var take = try JSONDecoder().decode(Take.self, from: Data(contentsOf: url))
     take.date -= seconds

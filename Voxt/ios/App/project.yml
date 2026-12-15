@@ -39,6 +39,11 @@ targets:
         product: VoxtKit
       - target: VoxtKeyboardExtension
     preBuildScripts:
+      - name: Generate open-source licenses
+        script: |
+          export PATH="$PATH:/usr/local/go/bin:/opt/homebrew/bin:$HOME/go/bin"
+          python3 "$SRCROOT/../../scripts/generate-licenses.py" --platform ios
+        basedOnDependencyAnalysis: false
       - name: Build the Go core
         script: exec "$SRCROOT/../scripts/build-core.sh" xcode
         basedOnDependencyAnalysis: false
@@ -65,6 +70,7 @@ targets:
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Voxt recognises your speech with Apple's speech recognition, on this iPhone when you choose so.
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/../build/iphoneos
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/../build/iphonesimulator
+        "OTHER_LDFLAGS[sdk=iphone*]": $(inherited) -lsqlite3
         # The Go core is built for arm64 only: the simulator on Apple silicon.
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     scheme:

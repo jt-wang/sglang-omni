@@ -20,6 +20,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/gemini"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/mimo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/soniox"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -58,6 +59,8 @@ const (
 var speechPresets = []Speech{
 	{ID: openai.ID, Name: "OpenAI Transcribe", Endpoint: openai.DefaultEndpoint, Model: openai.DefaultModel, Models: openai.Models, KeyOptional: true,
 		KeyURL: "https://platform.openai.com/api-keys"},
+	{ID: soniox.ID, Name: "Soniox", Stream: true, Endpoint: soniox.DefaultEndpoint, Model: soniox.DefaultModel, Models: soniox.Models,
+		KeyURL: "https://console.soniox.com/"},
 	{ID: doubao.ID, Name: "Doubao (Volcengine)", Stream: true, Endpoint: doubao.DefaultEndpoint, Model: doubao.DefaultModel, Models: doubao.Models, AppID: true,
 		Uploads: []string{doubao.ModelFlash}, UploadEndpoint: doubao.FlashEndpoint, KeyURL: "https://console.volcengine.com/speech/app"},
 	{ID: ZhipuASR, Name: "Zhipu GLM-ASR", Endpoint: "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions", Model: "glm-asr-2512", Models: []string{"glm-asr-2512", "glm-asr-1"}, KeyOptional: true,
@@ -184,6 +187,8 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		return doubao.New(cfg)
 	case aliyun.ID:
 		return aliyun.New(cfg)
+	case soniox.ID:
+		return soniox.New(cfg)
 	case mimo.ID:
 		return mimo.New(cfg)
 	case gemini.ID:

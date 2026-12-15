@@ -14,6 +14,7 @@ let package = Package(
     defaultLocalization: "en",
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
+        .library(name: "VoxtDesign", targets: ["VoxtDesign"]),
         .library(name: "VoxtKit", targets: ["VoxtKit"]),
         .library(name: "VoxtUI", targets: ["VoxtUI"]),
         // The keyboard extension's: no Go core, to stay small.
@@ -25,15 +26,25 @@ let package = Package(
             linkerSettings: [
                 .linkedLibrary("voxtcore"),
                 .linkedLibrary("resolv"),
+                .linkedLibrary("sqlite3", .when(platforms: [.iOS])),
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("Security"),
                 .unsafeFlags(["-L", macLibraries], .when(platforms: [.macOS])),
             ]
         ),
+        // Pure SwiftUI design tokens and shared components (no Go core),
+        // usable by both the app (VoxtUI) and the keyboard extension (VoxtKeyboard).
+        .target(name: "VoxtDesign"),
         .target(name: "VoxtBridge"),
-        .target(name: "VoxtKit", dependencies: ["CVoxtCore", "VoxtBridge"]),
-        .target(name: "VoxtUI", dependencies: ["VoxtKit", "VoxtBridge"], resources: [.process("Resources")]),
-        .target(name: "VoxtKeyboard", dependencies: ["VoxtBridge"], resources: [.process("Resources")]),
-        .testTarget(name: "VoxtKitTests", dependencies: ["VoxtKit", "VoxtUI", "VoxtBridge", "VoxtKeyboard"]),
+        .target(
+            name: "VoxtKit",
+            dependencies: ["CVoxtCore", "VoxtBridge"],
+            linkerSettings: [
+                .linkedLibrary("sqlite3"),
+            ]
+        ),
+        .target(name: "VoxtUI", dependencies: ["VoxtKit", "VoxtBridge", "VoxtDesign"], resources: [.process("Resources")]),
+        .target(name: "VoxtKeyboard", dependencies: ["VoxtBridge", "VoxtDesign"], resources: [.process("Resources")]),
+        .testTarget(name: "VoxtKitTests", dependencies: ["VoxtKit", "VoxtUI", "VoxtBridge", "VoxtKeyboard", "VoxtDesign"]),
     ]
 )

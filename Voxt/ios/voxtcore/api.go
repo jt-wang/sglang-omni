@@ -16,6 +16,7 @@ package voxtcore
 
 import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -45,9 +46,10 @@ type Snippet struct {
 
 // Feature is a feature's settings (settings.Feature's on macOS).
 type Feature struct {
-	Cleanup   bool   `json:"cleanup"`
-	Structure bool   `json:"structure,omitempty"`
-	Prompt    string `json:"prompt,omitempty"`
+	Cleanup        bool   `json:"cleanup"`
+	Structure      bool   `json:"structure,omitempty"`
+	Prompt         string `json:"prompt,omitempty"`
+	SystemOverride string `json:"systemOverride,omitempty"`
 }
 
 // Turn is an earlier request of a Rewrite conversation and its answer.
@@ -143,10 +145,11 @@ type SpeechPreset struct {
 
 // SpeechResult is the recognised text.
 type SpeechResult struct {
-	Text          string `json:"text"`
-	Language      string `json:"language,omitempty"`
-	Model         string `json:"model,omitempty"`
-	LatencyMillis int64  `json:"latencyMillis"`
+	Text          string              `json:"text"`
+	Language      string              `json:"language,omitempty"`
+	Model         string              `json:"model,omitempty"`
+	LatencyMillis int64               `json:"latencyMillis"`
+	AudioReport   *dsp.AdaptiveReport `json:"audioReport,omitempty"`
 }
 
 // Preset is a language model service the settings offer.

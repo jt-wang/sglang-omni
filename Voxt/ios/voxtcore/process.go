@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -28,6 +30,10 @@ var (
 // LLMTimeout bounds one attempt of a request (the macOS app's default
 // write timeout).
 const LLMTimeout = 60 * time.Second
+
+// ShortThinkingOffUnder turns model reasoning off for short dictation cleanup
+// so reasoning-capable models answer immediately instead of spending seconds on CoT.
+const ShortThinkingOffUnder = 300
 
 // answerSchema is Rewrite's JSON answer (internal/session's).
 var answerSchema = func() *llm.Schema {
@@ -82,6 +88,77 @@ func baseInput(req ProcessRequest) compose.Input {
 	}
 }
 
+// ComposePromptsRequest renders the exact shared Go `internal/compose` system prompts
+// for the user's current settings so the lightweight iOS keyboard extension can reuse
+// byte-for-byte desktop/Route-A prompts without linking the Go runtime, and Developer
+// Options can display/inspect the exact active templates.
+type ComposePromptsRequest struct {
+	MainLanguage      string   `json:"mainLanguage,omitempty"`
+	OtherLanguages    []string `json:"otherLanguages,omitempty"`
+	TranscribeCleanup bool     `json:"transcribeCleanup"`
+	TranscribeStruct  bool     `json:"transcribeStructure"`
+	TranscribePrompt  string   `json:"transcribePrompt,omitempty"`
+	TranslateCleanup  bool     `json:"translateCleanup"`
+	TranslateTarget   string   `json:"translateTarget,omitempty"`
+	TranslatePrompt   string   `json:"translatePrompt,omitempty"`
+	Notes             string   `json:"notes,omitempty"`
+	Terms             []Term   `json:"terms,omitempty"`
+}
+
+// ComposePromptsResult holds the rendered shared system prompts for both Chinese and
+// English template sets.
+type ComposePromptsResult struct {
+	TranscribeZH string `json:"transcribeZH"`
+	TranscribeEN string `json:"transcribeEN"`
+	TranslateZH  string `json:"translateZH"`
+	TranslateEN  string `json:"translateEN"`
+}
+
+// ComposePrompts builds the exact shared desktop/iOS system prompts for the given settings.
+func ComposePrompts(req ComposePromptsRequest) ComposePromptsResult {
+	buildOne := func(task compose.Task, lang string) string {
+		other := append([]string(nil), req.OtherLanguages...)
+		if lang == "zh" && !slices.Contains(other, "en") {
+			other = append(other, "en")
+		} else if lang == "en" && !slices.Contains(other, "zh") {
+			other = append(other, "zh")
+		}
+		in := compose.Input{
+			Task:           task,
+			Cleanup:        req.TranscribeCleanup,
+			Structure:      req.TranscribeStruct,
+			MainLanguage:   lang,
+			OtherLanguages: other,
+			TargetLanguage: req.TranslateTarget,
+			Dictionary:     req.Notes,
+			Glossary:       terms(req.Terms),
+			Text:           "sample",
+		}
+		if task == compose.Translate {
+			in.Cleanup = req.TranslateCleanup
+			if strings.TrimSpace(in.TargetLanguage) == "" {
+				in.TargetLanguage = "en"
+			}
+		}
+		out, err := compose.Build(in)
+		if err != nil {
+			return ""
+		}
+		if task == compose.Transcribe {
+			out = appendRules(out, req.TranscribePrompt)
+		} else if task == compose.Translate {
+			out = appendRules(out, req.TranslatePrompt)
+		}
+		return out.System
+	}
+	return ComposePromptsResult{
+		TranscribeZH: buildOne(compose.Transcribe, "zh"),
+		TranscribeEN: buildOne(compose.Transcribe, "en"),
+		TranslateZH:  buildOne(compose.Translate, "zh"),
+		TranslateEN:  buildOne(compose.Translate, "en"),
+	}
+}
+
 // appendRules appends the user's additive rules ("Your rules" in the iOS UI)
 // to the composed system prompt without replacing Voxt's built-in task
 // instructions, target-language rules, or strict-retry layer.
@@ -125,18 +202,40 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		return ProcessResult{Text: expandSnippets(text, text, list), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
 	}
 	in := baseInput(req)
+	if isPredominantlyChinese(text) && compose.TemplateSet(in.MainLanguage) != compose.Chinese {
+		if prev := strings.TrimSpace(in.MainLanguage); prev != "" {
+			in.OtherLanguages = append(append([]string(nil), in.OtherLanguages...), prev)
+		}
+		in.MainLanguage = "zh"
+	}
 	marked, said := snippet.Mark(text, list)
 	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, true, req.Feature.Structure, marked, len(said) > 0
 	parts, err := compose.BuildParts(in)
 	if err != nil {
 		return ProcessResult{}, err
 	}
+	if len(parts) == 0 {
+		return ProcessResult{Text: expandSnippets(text, text, list)}, nil
+	}
+
 	res := ProcessResult{Profile: parts[0].Profile()}
 	answers := make([]string, 0, len(parts))
+	inputChars := utf8.RuneCountInString(text)
+	var thinking *llm.Thinking
+	if inputChars <= ShortThinkingOffUnder {
+		thinking = &llm.Thinking{Mode: llm.ThinkOff}
+	}
 	for i, p := range parts {
 		out := appendRules(p.Output, req.Feature.Prompt)
+		if override := strings.TrimSpace(req.Feature.SystemOverride); override != "" {
+			out.System = override
+		}
+		var prediction string
+		if inputChars >= 20 && !p.Custom() && strings.TrimSpace(req.Feature.SystemOverride) == "" {
+			prediction = "<output>\n" + p.Text + "\n</output>"
+		}
 		resp, err := backend.Chat(ctx, llm.Request{
-			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: utf8.RuneCountInString(text),
+			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: inputChars, Thinking: thinking, Prediction: prediction,
 		})
 		if ctx.Err() != nil {
 			return ProcessResult{}, ctx.Err()
@@ -189,13 +288,13 @@ func translate(ctx context.Context, backend chatter, req ProcessRequest) (Proces
 		in.Cleanup = req.Feature.Cleanup
 	}
 	in.Task, in.TargetLanguage, in.BackLanguage = compose.Translate, compose.TranslateInto(req.TargetLanguage, req.MainLanguage, in.Text), req.MainLanguage
-	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt)
+	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt, req.Feature.SystemOverride)
 	if err != nil {
 		return res, err
 	}
 	if compose.Untranslated(in.Text, answer.Content, in.TargetLanguage) && ctx.Err() == nil {
 		in.Strict = true
-		again, strict, err := ask(ctx, backend, in, req.Feature.Prompt)
+		again, strict, err := ask(ctx, backend, in, req.Feature.Prompt, req.Feature.SystemOverride)
 		if err != nil {
 			if ctx.Err() != nil {
 				return res, ctx.Err()
@@ -230,7 +329,7 @@ func rewrite(ctx context.Context, backend chatter, req ProcessRequest) (ProcessR
 		in.Previous = append(in.Previous, compose.Turn{Instruction: t.Instruction, Selection: t.Source, Answer: compose.Answer{Title: t.Title, Content: t.Answer}})
 	}
 	in.Answer = strings.TrimSpace(in.Text) == "" && len(in.Previous) == 0
-	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt)
+	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt, req.Feature.SystemOverride)
 	if err != nil {
 		return res, err
 	}
@@ -243,12 +342,15 @@ func rewrite(ctx context.Context, backend chatter, req ProcessRequest) (ProcessR
 
 // ask sends one Translate or Rewrite request and cleans its answer
 // (internal/session's ask, without the streaming).
-func ask(ctx context.Context, backend chatter, in compose.Input, rules string) (compose.Answer, ProcessResult, error) {
+func ask(ctx context.Context, backend chatter, in compose.Input, rules, systemOverride string) (compose.Answer, ProcessResult, error) {
 	out, err := compose.Build(in)
 	if err != nil {
 		return compose.Answer{}, ProcessResult{}, err
 	}
 	out = appendRules(out, rules)
+	if override := strings.TrimSpace(systemOverride); override != "" {
+		out.System = override
+	}
 	skill := llm.SkillTranslateText
 	if in.Task == compose.Rewrite {
 		skill = llm.SkillRewrite
@@ -291,4 +393,23 @@ func messages(out compose.Output) []llm.Message {
 		msgs = append(msgs, llm.Message{Role: llm.Role(m.Role), Content: m.Content})
 	}
 	return msgs
+}
+
+// isPredominantlyChinese reports whether dictated text is mainly Chinese (Han
+// characters without Japanese Kana), so bilingual users on an English-locale
+// phone still get Voxt's full Chinese cleanup & structure prompt rules.
+func isPredominantlyChinese(s string) bool {
+	var han, letters int
+	for _, r := range s {
+		if unicode.In(r, unicode.Hiragana, unicode.Katakana) {
+			return false
+		}
+		if unicode.In(r, unicode.Han) {
+			han++
+			letters++
+		} else if unicode.IsLetter(r) {
+			letters++
+		}
+	}
+	return han >= 4 && han*10 >= letters*3
 }

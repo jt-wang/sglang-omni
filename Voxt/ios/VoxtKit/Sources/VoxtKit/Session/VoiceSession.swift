@@ -48,8 +48,19 @@ public struct SessionEnvironment: Sendable {
     public var minimumSeconds: Double = 0.3
     /// Where takes are kept until their text is delivered; nil keeps nothing.
     public var takes: TakeStore?
+    /// When true, successful recordings are archived in `takes` and linked to their
+    /// `HistoryEntry.audioID` so users can replay or re-transcribe them with another model.
+    public var archiveDeliveredAudio: Bool = false
     /// How often a recording is appended to its take: at most this much is lost when the app is killed.
     public var flushInterval: Duration = .seconds(2)
+    /// Streams audio to the ASR engine while speaking when the engine supports live streaming.
+    public var enableLiveStreaming: Bool = true
+    /// How often live PCM chunks are forwarded to the active streaming ASR session.
+    public var streamInterval: Duration = .milliseconds(200)
+    /// Silence pause before launching a speculative background cleanup on the current partial transcript.
+    public var headStartPauseDuration: Duration = .milliseconds(350)
+    /// Privacy-tiered diagnostics logger (no-op when disabled).
+    public var diagnostics: DiagnosticsLog = .shared
 
     public init(core: CoreService, recorder: AudioRecorder, keys: KeyStore, history: HistoryStore,
                 speech: @escaping @Sendable (AppSettings, KeyStore) -> SpeechEngine,
@@ -88,6 +99,10 @@ public final class VoiceSession: ObservableObject {
     /// The take kept for the last failure or cancel, if it was written.
     @Published public private(set) var kept: UUID?
     @Published public private(set) var level: Float = 0
+    @Published public private(set) var levels: [Float] = []
+    @Published public private(set) var startedAt: Date?
+    @Published public private(set) var activeInputDevice: String?
+    @Published public private(set) var liveTranscript = ""
     @Published public private(set) var speech = ""
     @Published public private(set) var result = ""
     @Published public private(set) var title = ""
@@ -104,6 +119,13 @@ public final class VoiceSession: ObservableObject {
     public var microphoneBusy: (@MainActor () -> Bool)?
     /// Called on the main actor after a new entry is written to the history store.
     public var onHistoryChange: (() -> Void)?
+
+    /// Replaces the displayed result after inline user editing (e.g. fixing a term spelling).
+    public func updateResult(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != result else { return }
+        result = trimmed
+    }
     private let env: SessionEnvironment
     private var work: Task<Void, Never>?
     private var take: UUID?
@@ -111,6 +133,17 @@ public final class VoiceSession: ObservableObject {
     private var written = 0
     private var takeWritten = false
     private var flushing: Task<Void, Never>?
+    private var warmupTask: Task<Void, Never>?
+    private var streamTask: Task<Void, Never>?
+    private var liveStream: (any StreamingSpeechSession)?
+    private var liveStreamFailed = false
+    private var streamSent = 0
+    private var speculative: SpeculativeCleaner?
+    private var latestNoiseFloorDB: Double?
+    private var latestSpeechLevelDB: Double?
+    private var headStartTask: Task<Void, Never>?
+    private var latestPartial = ""
+    private var loggedFirstPartial = false
     private var started = Date()
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
@@ -134,7 +167,7 @@ public final class VoiceSession: ObservableObject {
     }
 
     public var isUsingMicrophone: Bool {
-        state == .starting || state == .recording
+        state == .starting || state == .recording || recorderOwner != nil
     }
 
     /// Starts recording, after the microphone permission.
@@ -164,28 +197,46 @@ public final class VoiceSession: ObservableObject {
         recorderOwner = attempt
         do {
             try await env.recorder.start(onLevel: { [weak self] value in
-                Task { @MainActor in self?.level = value }
+                Task { @MainActor in
+                    guard let self, self.state == .starting || self.state == .recording else { return }
+                    self.level = value
+                    if self.levels.count >= 24 {
+                        self.levels.removeFirst(self.levels.count - 23)
+                    }
+                    self.levels.append(value)
+                }
             }, onInterrupted: { [weak self] in
                 Task { @MainActor in
-                    guard let self, self.state == .recording else { return }
+                    guard let self, self.state == .starting || self.state == .recording else { return }
                     self.stop()
                 }
             })
             guard starting == attempt else {
-                if recorderOwner == attempt || (recorderOwner == nil && state != .recording) {
+                // Release the recorder unless a newer attempt is already actively recording.
+                if recorderOwner == attempt {
                     recorderOwner = nil
-                    env.recorder.cancel() // cancelled while it opened; a newer start does not own the recorder
+                }
+                if state != .recording {
+                    env.recorder.cancel()
                 }
                 return
             }
-            started = Date()
+            let now = Date()
+            started = now
+            startedAt = now
+            levels = []
             if let takes = env.takes {
                 take = try? takes.begin(feature: feature, source: takeSource, turns: turns).id
                 newTake = take != nil
                 written = 0
                 takeWritten = take != nil
             }
+            activeInputDevice = env.recorder.activeInputDeviceName
             state = .recording
+            env.diagnostics.record(.session, "session.start", fields: [
+                "feature": feature.rawValue,
+                "speechEngine": settings().speech.engine.rawValue,
+            ])
             if takeWritten {
                 let interval = env.flushInterval
                 flushing = Task { [weak self] in
@@ -196,6 +247,7 @@ public final class VoiceSession: ObservableObject {
                     }
                 }
             }
+            startWarmupAndLiveStream(settings: settings())
             if stopRequested {
                 stopRequested = false
                 stop()
@@ -227,9 +279,32 @@ public final class VoiceSession: ObservableObject {
         recorderOwner = nil
         let recording = env.recorder.stop()
         flushing?.cancel()
-        if take != nil { append(recording.samples[written...]) }
+        streamTask?.cancel()
+        streamTask = nil
+        headStartTask?.cancel()
+        headStartTask = nil
+        let activeLiveStream = liveStream
+        let sentCount = streamSent
+        let streamBroken = liveStreamFailed
+        let activeSpeculative = speculative
+        let stopPartial = latestPartial
+        liveStream = nil
+        liveStreamFailed = false
+        streamSent = 0
+        speculative = nil
+        latestPartial = ""
+        loggedFirstPartial = false
+        liveTranscript = ""
+        if take != nil, written < recording.samples.count { append(recording.samples[written...]) }
         level = 0
+        levels = []
+        activeInputDevice = nil
+        startedAt = nil
         guard recording.duration >= env.minimumSeconds else {
+            activeSpeculative?.cancelAll()
+            if let activeLiveStream {
+                Task { await activeLiveStream.cancel() }
+            }
             if let take { discard(take) }
             take = nil
             state = .failed(.noSpeech)
@@ -238,14 +313,112 @@ public final class VoiceSession: ObservableObject {
         if let take, takeWritten {
             try? env.takes?.mark(take, .recording, feature: feature, source: takeSource, turns: turns)
         }
-        recognize(recording)
+        let snapshot = settings()
+        let recordMs = Int(recording.duration * 1000)
+        env.diagnostics.record(.session, "session.stop", durationMs: recordMs, fields: [
+            "feature": feature.rawValue,
+            "samples": "\(recording.samples.count)",
+            "streaming": activeLiveStream != nil && !streamBroken ? "true" : "false",
+            "partial": stopPartial,
+        ])
+        let captureFields = DiagnosticsLog.analyzeRawAudio(recording.samples)
+        latestNoiseFloorDB = captureFields["p10FloorDB"].flatMap(Double.init)
+        latestSpeechLevelDB = captureFields["p90SpeechDB"].flatMap(Double.init)
+        if env.diagnostics.currentConfig().enabled {
+            var fields = captureFields
+            fields["engine"] = snapshot.speech.engine.rawValue
+            env.diagnostics.record(.audio, "audio.capture", durationMs: recordMs, fields: fields)
+            env.diagnostics.saveRawAudioSnapshot(samples: recording.samples)
+        }
+        // Stop-time HeadStart: overlap ASR finalization with speculative LLM cleanup when we already have a partial.
+        if let activeSpeculative,
+           feature == .transcribe,
+           snapshot.transcribe.cleanup,
+           !stopPartial.isEmpty {
+            env.diagnostics.record(.headstart, "headstart.stop_trigger", fields: ["partial": stopPartial])
+            let req = Self.request(
+                feature: .transcribe,
+                speech: stopPartial,
+                source: "",
+                turns: [],
+                settings: snapshot,
+                keys: env.keys
+            )
+            activeSpeculative.speculate(text: stopPartial, request: req)
+        }
+        recognize(
+            recording,
+            liveStream: streamBroken ? nil : activeLiveStream,
+            streamSent: sentCount,
+            speculative: activeSpeculative,
+            settingsSnapshot: snapshot
+        )
     }
 
-    private func recognize(_ recording: Recording) {
-        let snapshot = settings()
+    private func recognize(
+        _ recording: Recording,
+        liveStream: (any StreamingSpeechSession)? = nil,
+        streamSent: Int = 0,
+        speculative: SpeculativeCleaner? = nil,
+        settingsSnapshot: AppSettings? = nil
+    ) {
+        let snapshot = settingsSnapshot ?? settings()
         state = .recognizing
+        // Release the recording buffer as soon as speech recognition finishes
+        // instead of holding multi-MB audio across the language-model call.
+        final class Box: @unchecked Sendable {
+            var recording: Recording?
+            init(_ recording: Recording) { self.recording = recording }
+        }
+        let box = Box(recording)
         work = Task { [weak self] in
-            await self?.run(recording: recording, settings: snapshot)
+            guard let self else {
+                speculative?.cancelAll()
+                return
+            }
+            let text: String?
+            let stopClock = ContinuousClock.now
+            let asrStart = ContinuousClock.now
+            var usedPath = "batch"
+            do {
+                guard let audio = box.recording else {
+                    speculative?.cancelAll()
+                    return
+                }
+                box.recording = nil
+                if let liveStream {
+                    let (streamed, streamErr) = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent)
+                    if let streamed {
+                        text = streamed
+                        usedPath = "stream"
+                    } else if !Task.isCancelled {
+                        self.env.diagnostics.record(.asr, "asr.stream.fallback", fields: [
+                            "reason": streamErr ?? "empty_transcript",
+                        ])
+                        // Seamless fallback to full saved recording so no audio is ever lost.
+                        text = await self.transcribe(recording: audio, settings: snapshot)
+                        usedPath = "batch_fallback"
+                    } else {
+                        text = nil
+                    }
+                } else {
+                    text = await self.transcribe(recording: audio, settings: snapshot)
+                }
+            }
+            guard let text, !Task.isCancelled else {
+                speculative?.cancelAll()
+                return
+            }
+            let asrMs = Int(asrStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                            + asrStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+            self.env.diagnostics.record(.asr, "asr.done", durationMs: asrMs, fields: [
+                "engine": snapshot.speech.engine.rawValue,
+                "path": usedPath,
+                "speech": text,
+            ])
+            self.speech = text
+            self.state = .composing
+            await self.compose(speech: text, settings: snapshot, speculative: speculative, path: usedPath, asrMs: asrMs, stopClock: stopClock)
         }
     }
 
@@ -272,11 +445,28 @@ public final class VoiceSession: ObservableObject {
         starting = nil
         stopRequested = false
         flushing?.cancel()
+        warmupTask?.cancel()
+        warmupTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        headStartTask?.cancel()
+        headStartTask = nil
+        speculative?.cancelAll()
+        speculative = nil
+        latestPartial = ""
+        loggedFirstPartial = false
+        liveTranscript = ""
+        if let active = liveStream {
+            liveStream = nil
+            Task { await active.cancel() }
+        }
+        liveStreamFailed = false
+        streamSent = 0
         if state == .recording {
             recorderOwner = nil
             if take != nil {
                 let recording = env.recorder.stop()
-                append(recording.samples[written...])
+                if written < recording.samples.count { append(recording.samples[written...]) }
             } else {
                 env.recorder.cancel()
             }
@@ -284,6 +474,10 @@ public final class VoiceSession: ObservableObject {
         work?.cancel()
         work = nil
         level = 0
+        levels = []
+        activeInputDevice = nil
+        startedAt = nil
+        env.diagnostics.record(.session, "session.cancel", fields: ["feature": feature.rawValue])
         keepTake(.cancelled)
         state = .idle
     }
@@ -292,30 +486,42 @@ public final class VoiceSession: ObservableObject {
     public func retry(_ id: UUID) async {
         guard !isBusy, let takes = env.takes, takes.claim(id) else { return }
         defer { takes.release(id) }
+        let attempt = UUID()
+        starting = attempt
+        defer {
+            if starting == attempt {
+                starting = nil
+            }
+        }
         newTake = false
         kept = nil
-        // A long take is tens of megabytes of audio: read it off the main
-        // actor so a retry does not freeze the interface while it loads.
-        let loaded: (take: Take, recording: Recording)? = await Task.detached(priority: .userInitiated) {
-            guard let saved = takes.takes().first(where: { $0.id == id }),
-                  let recording = try? takes.recording(id) else { return nil }
-            return (take: saved, recording: recording)
-        }.value
-        // The load awaited: the session may have started something else since.
-        guard !isBusy else { return }
-        guard let saved = loaded else {
-            state = .failed(.noSpeech)
-            return
+        state = .recognizing
+        do {
+            // A long take is tens of megabytes of audio: read it off the main
+            // actor so a retry does not freeze the interface while it loads,
+            // and drop the local reference before awaiting work so it is freed
+            // once speech recognition completes.
+            let loaded: (take: Take, recording: Recording)? = await Task.detached(priority: .userInitiated) {
+                guard let saved = takes.takes().first(where: { $0.id == id }),
+                      let recording = try? takes.recording(id) else { return nil }
+                return (take: saved, recording: recording)
+            }.value
+            // Cancelled while loading PCM from disk.
+            guard starting == attempt, state == .recognizing else { return }
+            guard let saved = loaded else {
+                state = .failed(.noSpeech)
+                return
+            }
+            reset(keepTurns: false)
+            take = id
+            takeWritten = true
+            written = saved.recording.samples.count
+            feature = saved.take.feature
+            source = saved.take.source
+            turns = saved.take.turns
+            started = Date().addingTimeInterval(-saved.recording.duration)
+            recognize(saved.recording)
         }
-        reset(keepTurns: false)
-        take = id
-        takeWritten = true
-        written = saved.recording.samples.count
-        feature = saved.take.feature
-        source = saved.take.source
-        turns = saved.take.turns
-        started = Date().addingTimeInterval(-saved.recording.duration)
-        recognize(saved.recording)
         await work?.value
     }
 
@@ -378,6 +584,13 @@ public final class VoiceSession: ObservableObject {
 
     private func reset(keepTurns: Bool) {
         stopRequested = false
+        headStartTask?.cancel()
+        headStartTask = nil
+        speculative?.cancelAll()
+        speculative = nil
+        latestPartial = ""
+        loggedFirstPartial = false
+        liveTranscript = ""
         speech = ""
         result = ""
         title = ""
@@ -389,42 +602,279 @@ public final class VoiceSession: ObservableObject {
         state = .idle
     }
 
-    private func run(recording: Recording, settings: AppSettings) async {
+    private func speechLanguage(for settings: AppSettings) -> String? {
+        if settings.speech.engine == .onDevice {
+            return settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
+        }
+        return feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
+    }
+
+    /// Builds a concise language/script anchor prompt for multilingual remote ASR
+    /// (when `language` is left nil so mixed speech isn't force-translated). Prevents
+    /// remote models from hallucinating unrelated scripts (e.g. Russian/Georgian) on
+    /// short mixed-language utterances.
+    nonisolated static func speechPrompt(for settings: AppSettings, resolvedLanguage: String?) -> String? {
+        guard settings.speech.engine != .onDevice, resolvedLanguage == nil else { return nil }
+        var langs: [String] = []
+        let main = settings.mainLanguage()
+        if !main.isEmpty { langs.append(main) }
+        for other in settings.general.otherLanguages where !other.isEmpty && !langs.contains(other) {
+            langs.append(other)
+        }
+        guard !langs.isEmpty else { return nil }
+        let labels = langs.map { Self.languageScriptLabel($0) }
+        return "Spoken languages: \(labels.joined(separator: ", "))."
+    }
+
+    private nonisolated static func languageScriptLabel(_ code: String) -> String {
+        let lower = code.lowercased()
+        if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") { return "繁體中文" }
+        if lower.hasPrefix("zh") { return "简体中文" }
+        if lower.hasPrefix("en") { return "English" }
+        if lower.hasPrefix("ja") { return "日本語" }
+        if lower.hasPrefix("ko") { return "한국어" }
+        return code
+    }
+
+    private func startWarmupAndLiveStream(settings snapshot: AppSettings) {
+        warmupTask?.cancel()
+        let provider = snapshot.languageModel.provider(keys: env.keys)
+        let core = env.core
+        warmupTask = Task {
+            _ = try? await core.warmup(WarmupRequest(provider: provider))
+        }
+
+        streamTask?.cancel()
+        headStartTask?.cancel()
+        headStartTask = nil
+        speculative?.cancelAll()
+        speculative = nil
+        latestPartial = ""
+        loggedFirstPartial = false
+        liveTranscript = ""
+        liveStream = nil
+        liveStreamFailed = false
+        streamSent = 0
+        guard env.enableLiveStreaming && snapshot.developer.liveStreamingEnabled,
+              let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
+            return
+        }
+        if feature == .transcribe && snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled {
+            speculative = SpeculativeCleaner(core: env.core)
+        }
+        let lang = speechLanguage(for: snapshot)
+        let prompt = Self.speechPrompt(for: snapshot, resolvedLanguage: lang)
+        let terms = snapshot.activeTerms
+        let interval = env.streamInterval
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard let session = try await streamingEngine.startStreaming(language: lang, terms: terms, prompt: prompt) else {
+                    return
+                }
+                guard !Task.isCancelled, self.state == .recording else {
+                    await session.cancel()
+                    return
+                }
+                session.setPartialHandler { [weak self] partial in
+                    Task { @MainActor in
+                        self?.handleLivePartial(partial)
+                    }
+                }
+                self.liveStream = session
+                self.env.diagnostics.record(.asr, "asr.stream.start", fields: ["engine": snapshot.speech.engine.rawValue])
+                while !Task.isCancelled, self.state == .recording {
+                    let next = self.env.recorder.samples(from: self.streamSent)
+                    if !next.isEmpty {
+                        self.streamSent += next.count
+                        do {
+                            try await session.append(next[...])
+                        } catch {
+                            self.liveStreamFailed = true
+                            await session.cancel()
+                            self.liveStream = nil
+                            return
+                        }
+                    }
+                    try? await Task.sleep(for: interval)
+                }
+            } catch {
+                self.liveStreamFailed = true
+            }
+        }
+    }
+
+    private func finishLiveStream(
+        _ stream: any StreamingSpeechSession,
+        audio: Recording,
+        sent: Int
+    ) async -> (text: String?, error: String?) {
+        do {
+            if sent < audio.samples.count {
+                try await stream.append(audio.samples[sent...])
+            }
+            let text = try await stream.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+            if let rep = stream.latestAudioReport {
+                let dspMs = rep.processMs.map { Int($0.rounded()) }
+                env.diagnostics.record(.audio, "audio.dsp", durationMs: dspMs, fields: rep.diagnosticFields(path: "stream"))
+            }
+            return (text.isEmpty ? nil : text, text.isEmpty ? "empty_transcript" : nil)
+        } catch {
+            await stream.cancel()
+            return (nil, "\(error)")
+        }
+    }
+
+    private func transcribe(recording: Recording, settings: AppSettings) async -> String? {
         // On-device Apple speech does not auto-detect, so keep the explicit main
         // language (or nil when "Same as this iPhone" to preserve the device locale).
         // Remote Whisper auto-detects when the user speaks other languages.
-        let language: String?
-        if settings.speech.engine == .onDevice {
-            language = settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
-        } else {
-            language = feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
-        }
+        let language = speechLanguage(for: settings)
+        let prompt = Self.speechPrompt(for: settings, resolvedLanguage: language)
         let engine = env.speech(settings, env.keys)
-        let text: String
+        let prepared = await cleanForSpeech(recording)
         do {
-            text = try await engine.transcribe(SpeechInput(recording: recording, language: language, terms: settings.activeTerms))
+            return try await engine.transcribe(SpeechInput(recording: prepared, language: language, terms: settings.activeTerms, prompt: prompt))
         } catch {
             finish(problem: Self.problem(speech: error))
-            return
+            return nil
         }
-        guard !Task.isCancelled else { return }
-        speech = text
-        state = .composing
-        await compose(speech: text, settings: settings)
     }
 
-    private func compose(speech text: String, settings: AppSettings) async {
-        let request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
+    /// Applies the shared Go adaptive audio front-end (95 Hz high-pass + SNR-gated
+    /// GTCRN denoiser + quiet/whisper soft gain + limiter) before ASR without altering
+    /// the raw archived take on disk.
+    private func cleanForSpeech(_ recording: Recording) async -> Recording {
+        guard !recording.samples.isEmpty else { return recording }
+        let pcm = WAV.encodePCM16(recording.samples[...])
+        let start = ContinuousClock.now
         do {
-            let answer = try await env.core.process(request)
+            let res = try await env.core.cleanAudio(AudioCleanRequest(
+                pcmBase64: pcm.base64EncodedString(),
+                sampleRate: Recording.sampleRate
+            ))
+            let elapsedMs = Int(start.duration(to: ContinuousClock.now).components.seconds * 1000
+                                + start.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+            env.diagnostics.record(.audio, "audio.dsp", durationMs: elapsedMs, fields: res.report.diagnosticFields(path: "batch"))
+            guard let outData = Data(base64Encoded: res.pcmBase64), !outData.isEmpty else {
+                return recording
+            }
+            let samples = WAV.decodePCM16(outData)
+            if !samples.isEmpty {
+                env.diagnostics.saveCleanedAudioSnapshot(samples: samples)
+                return Recording(samples: samples)
+            }
+            return recording
+        } catch {
+            env.diagnostics.record(.audio, "audio.dsp.error", fields: ["err": error.localizedDescription])
+            return recording
+        }
+    }
+
+    private func handleLivePartial(_ partial: String) {
+        guard state == .recording else { return }
+        let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != latestPartial else { return }
+        latestPartial = trimmed
+        liveTranscript = trimmed
+        if !loggedFirstPartial {
+            loggedFirstPartial = true
+            env.diagnostics.record(.asr, "asr.stream.first_partial", durationMs: Int(Date().timeIntervalSince(started) * 1000), fields: ["partial": trimmed])
+        }
+
+        headStartTask?.cancel()
+        guard let speculative,
+              feature == .transcribe,
+              trimmed.count >= 6 else {
+            return
+        }
+        let snapshot = settings()
+        guard snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled else { return }
+        let pauseDelay = env.headStartPauseDuration
+        let req = Self.request(
+            feature: .transcribe,
+            speech: trimmed,
+            source: "",
+            turns: [],
+            settings: snapshot,
+            keys: env.keys
+        )
+        headStartTask = Task { [weak self] in
+            try? await Task.sleep(for: pauseDelay)
+            guard !Task.isCancelled, let self, self.state == .recording else { return }
+            self.env.diagnostics.record(.headstart, "headstart.pause_trigger", fields: ["partial": trimmed])
+            speculative.speculate(text: trimmed, request: req)
+        }
+    }
+
+    private func compose(
+        speech text: String,
+        settings: AppSettings,
+        speculative: SpeculativeCleaner? = nil,
+        path: String = "batch",
+        asrMs: Int? = nil,
+        stopClock: ContinuousClock.Instant? = nil
+    ) async {
+        let request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
+        let llmStart = ContinuousClock.now
+        do {
+            let answer: ProcessResult
+            var usedHeadStart = false
+            if let speculative, feature == .transcribe, settings.transcribe.cleanup,
+               let precomputed = await speculative.resolve(finalText: text) {
+                answer = precomputed
+                usedHeadStart = true
+                env.diagnostics.record(.headstart, "headstart.hit", fields: ["speech": text])
+            } else {
+                if speculative != nil {
+                    env.diagnostics.record(.headstart, "headstart.miss", fields: ["speech": text])
+                }
+                speculative?.cancelAll()
+                answer = try await env.core.process(request)
+            }
             guard !Task.isCancelled else { return }
+            let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
+                            + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+            env.diagnostics.record(.llm, "llm.done", durationMs: llmMs, fields: [
+                "preset": settings.languageModel.preset,
+                "headStart": usedHeadStart ? "hit" : "miss",
+                "degraded": answer.degraded == true ? "true" : "false",
+                "speech": text,
+                "result": answer.text,
+                "prompt": request.feature.prompt ?? "",
+            ])
+            if let stopClock {
+                let stopToDoneMs = Int(stopClock.duration(to: ContinuousClock.now).components.seconds * 1000
+                                       + stopClock.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
+                var summary: [String: String] = [
+                    "path": path,
+                    "llmMs": "\(llmMs)",
+                    "stopToDoneMs": "\(stopToDoneMs)",
+                    "headStart": usedHeadStart ? "hit" : "miss",
+                    "inChars": "\(text.count)",
+                    "outChars": "\(answer.text.count)",
+                ]
+                if let asrMs {
+                    summary["asrMs"] = "\(asrMs)"
+                }
+                env.diagnostics.record(.session, "session.summary", durationMs: stopToDoneMs, fields: summary)
+            }
             result = answer.text
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
             warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
-            keep(speech: text, request: request)
+            var archivedAudioID: UUID?
+            if env.archiveDeliveredAudio, let take, takeWritten,
+               (try? env.takes?.mark(take, .archived, feature: feature, source: takeSource, turns: turns)) != nil {
+                archivedAudioID = take
+            }
+            let savedToHistory = keep(speech: text, request: request, audioID: archivedAudioID)
             if let take {
-                discard(take)
+                if savedToHistory && archivedAudioID == take {
+                    forget(take)
+                } else {
+                    discard(take)
+                }
                 self.take = nil
             }
             if feature == .rewrite {
@@ -440,25 +890,30 @@ public final class VoiceSession: ObservableObject {
     /// Ends in problem, unless the session was cancelled meanwhile.
     private func finish(problem: SessionProblem) {
         guard !Task.isCancelled else { return }
+        env.diagnostics.record(.session, "session.failed", fields: ["problem": String(describing: problem)])
         keepTake(.failed, problem: problem)
         state = .failed(problem)
     }
 
-    /// Records a delivered answer in the history.
-    private func keep(speech text: String, request: ProcessRequest) {
+    /// Records a delivered answer in the history. Returns true when saved to disk.
+    @discardableResult
+    private func keep(speech text: String, request: ProcessRequest, audioID: UUID? = nil) -> Bool {
         let entry = HistoryEntry(feature: feature, speech: text, source: feature == .transcribe ? "" : (request.typed == true || feature == .rewrite ? request.text : ""),
-                                 result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started))
+                                 result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started), audioID: audioID,
+                                 noiseFloorDB: latestNoiseFloorDB, speechLevelDB: latestSpeechLevelDB)
         do {
             try env.history.add(entry)
             onHistoryChange?()
+            return true
         } catch {
             // The answer is on screen, so it counts as delivered: a retry
             // would type it twice. Only the history entry is lost.
+            return false
         }
     }
 
     /// The core's request for a feature's step.
-    nonisolated static func request(feature: Feature, speech: String, source: String, turns: [CoreTurn],
+    public nonisolated static func request(feature: Feature, speech: String, source: String, turns: [CoreTurn],
                                     settings: AppSettings, keys: KeyStore) -> ProcessRequest {
         let provider = settings.languageModel.provider(keys: keys)
         var request = ProcessRequest(task: feature.rawValue, text: speech, mainLanguage: settings.mainLanguage(),
@@ -468,11 +923,13 @@ public final class VoiceSession: ObservableObject {
         switch feature {
         case .transcribe:
             let f = settings.transcribe
-            request.feature = CoreFeature(cleanup: f.cleanup, structure: f.structure, prompt: f.prompt)
+            let override = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            request.feature = CoreFeature(cleanup: f.cleanup, structure: f.structure, prompt: f.prompt, systemOverride: override.isEmpty ? nil : override)
             request.snippets = settings.snippets
         case .translate:
             let f = settings.translate
-            request.feature = CoreFeature(cleanup: f.cleanup, prompt: f.prompt)
+            let override = settings.developer.translateSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            request.feature = CoreFeature(cleanup: f.cleanup, prompt: f.prompt, systemOverride: override.isEmpty ? nil : override)
             request.targetLanguage = f.targetLanguage
             if speech.isEmpty {
                 (request.text, request.typed) = (typed, true)
