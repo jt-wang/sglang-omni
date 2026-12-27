@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxtBridge
 import VoxtDesign
 import VoxtKit
 #if os(iOS)
@@ -247,6 +248,40 @@ struct KeyboardSettings: View {
                             .foregroundStyle(theme.colors.textSecondary.color)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                }
+
+                Section {
+                    Picker(L("Default keyboard mode"), selection: $model.settings.keyboard.typing.defaultMode) {
+                        Text(L("Voice")).tag(KeyboardTypingPreference.SurfaceMode.voice)
+                        Text(L("Typing")).tag(KeyboardTypingPreference.SurfaceMode.typing)
+                    }
+                    .voxtText(.body)
+                    .accessibilityIdentifier("keyboard.defaultMode")
+
+                    Picker(L("Chinese typing scheme"), selection: $model.settings.keyboard.typing.chineseScheme) {
+                        Text(L("Xiaohe Shuangpin")).tag(KeyboardTypingPreference.ChineseScheme.xiaohe)
+                        Text(L("Full Pinyin")).tag(KeyboardTypingPreference.ChineseScheme.pinyin)
+                    }
+                    .voxtText(.body)
+                    .accessibilityIdentifier("keyboard.chineseScheme")
+
+                    if model.settings.keyboard.typing.chineseScheme == .xiaohe {
+                        Toggle(L("Show Xiaohe key hints"), isOn: $model.settings.keyboard.typing.showXiaoheHints)
+                            .voxtText(.body)
+                            .accessibilityIdentifier("keyboard.xiaoheHints")
+                    }
+
+                    Toggle(L("Haptic feedback"), isOn: $model.settings.keyboard.typing.hapticsEnabled)
+                        .voxtText(.body)
+                        .accessibilityIdentifier("keyboard.haptics")
+                } header: {
+                    VoxtSectionHeader(L("Typing"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("Offline 26-key typing with Xiaohe Shuangpin, Full Pinyin, English, numbers, and punctuation. Switch between voice and typing with one tap on the keyboard."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section {

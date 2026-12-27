@@ -1,5 +1,6 @@
 import Foundation
 import VoxtBridge
+import VoxtDesign
 
 /// What the keyboard types into: the other app's text field (the
 /// extension's UITextDocumentProxy).
@@ -12,10 +13,12 @@ public protocol TextInput: AnyObject {
     var selectedText: String? { get }
     func insertText(_ text: String)
     func deleteBackward()
+    func adjustTextPosition(byCharacterOffset offset: Int)
 }
 
 public extension TextInput {
     var isReadyForInput: Bool { true }
+    func adjustTextPosition(byCharacterOffset offset: Int) {}
 }
 
 /// Safely reads Objective-C `UITextDocumentProxy.documentIdentifier` without crashing when
@@ -160,6 +163,12 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var compileNeededModel: String? = nil
     /// Configured background mic standby timeout in minutes (0 = after each take, 5 = default, 30 = extended).
     @Published public private(set) var idleTimeoutMinutes: Int = 5
+    /// Current keyboard surface (voice stage or minimalist 26-key typing).
+    @Published public private(set) var surfaceMode: KeyboardTypingPreference.SurfaceMode = .voice
+    /// Offline 26-key typing controller (Xiaohe Shuangpin, Full Pinyin, English, numbers & punctuation).
+    public let typing: TypingController
+    private var lastSyncedTypingPref: KeyboardTypingPreference
+    private var lastTypingFieldID: UUID?
     private var sessionWasResumedAfterDismiss = false
 
     public var isRecording: Bool { stage != nil }
@@ -268,6 +277,17 @@ public final class KeyboardModel: ObservableObject {
         self.updateHintStore = updateHintStore ?? channel.map(AppUpdateHintStore.forChannel)
         self.updateProbe = updateProbe
         self.currentBuildNumber = currentBuildNumber
+        let initialTypingPref = channel?.typingPreference() ?? KeyboardTypingPreference()
+        self.lastSyncedTypingPref = initialTypingPref
+        self.surfaceMode = initialTypingPref.defaultMode
+        self.typing = TypingController(
+            input: input,
+            userFrequencyURL: channel?.userFrequencyURL,
+            preference: initialTypingPref,
+            hasSharedPreference: channel != nil
+        )
+        VoxtHaptics.isEnabled = self.typing.hapticsEnabled
+        self.lastTypingFieldID = input.documentIdentifier
         // A keyboard recreated after an extension reload does not blindly auto-type
         // into an unknown field, but surfaces any fresh unacknowledged answer for
         // 1-tap Insert/Copy so dictated text is never silently lost.
@@ -280,6 +300,14 @@ public final class KeyboardModel: ObservableObject {
             }
         } else {
             lastTyped = 0
+        }
+        self.typing.onPreferenceChange = { [weak self] showHints, haptics in
+            guard let self else { return }
+            var updated = self.lastSyncedTypingPref
+            updated.showXiaoheHints = showHints
+            updated.hapticsEnabled = haptics
+            self.lastSyncedTypingPref = updated
+            try? self.channel?.setTypingPreference(updated)
         }
         inKeyboardBackend?.setAvailabilityChangeHandler { [weak self] in
             guard let self else { return }
@@ -311,6 +339,7 @@ public final class KeyboardModel: ObservableObject {
     /// while briefly dismissed if the user returned to the same text field.
     public func appear() {
         onScreen = true
+        syncTypingPreferenceFromChannel()
         let now = Date()
         if now.timeIntervalSince(lastAppearedWriteAt) >= 0.25 {
             lastAppearedWriteAt = now
@@ -398,6 +427,7 @@ public final class KeyboardModel: ObservableObject {
     /// letting any active host recording continue uninterrupted (just like
     /// screen-lock background recording), so returning to the keyboard resumes seamlessly.
     public func disappear() {
+        typing.resetComposing()
         onScreen = false
         lastAppearedWriteAt = .distantPast
         pendingReturnCheck = true
@@ -469,6 +499,7 @@ public final class KeyboardModel: ObservableObject {
 
     /// Releases any idle in-keyboard WebKit resources when iOS signals memory pressure.
     public func handleMemoryWarning() {
+        typing.handleMemoryWarning()
         channel?.appendKeyboardDiagnostic(event: "kb.lifecycle", detail: "memory_warning active=\(usingInKeyboardBackend)")
         if !usingInKeyboardBackend {
             inKeyboardBackend?.teardown()
@@ -1401,8 +1432,26 @@ public final class KeyboardModel: ObservableObject {
         input.deleteBackward()
     }
 
+    public func setSurfaceMode(_ mode: KeyboardTypingPreference.SurfaceMode) {
+        if mode == .voice {
+            typing.commitPendingForModeSwitch()
+        }
+        if surfaceMode != mode {
+            surfaceMode = mode
+        }
+    }
+
+    public func toggleSurfaceMode() {
+        setSurfaceMode(surfaceMode == .voice ? .typing : .voice)
+    }
+
     /// The host can report our own insertion as a change.
     public func fieldChanged() {
+        let currentID = input.documentIdentifier
+        if currentID != lastTypingFieldID {
+            lastTypingFieldID = currentID
+            typing.resetComposing()
+        }
         if let insertion, Field(input) != insertion.after {
             self.insertion = nil
         }
@@ -1605,8 +1654,23 @@ public final class KeyboardModel: ObservableObject {
         }
     }
 
+    private func syncTypingPreferenceFromChannel() {
+        guard let channel else { return }
+        let pref = channel.typingPreference()
+        if pref != lastSyncedTypingPref {
+            let defaultChanged = pref.defaultMode != lastSyncedTypingPref.defaultMode
+            lastSyncedTypingPref = pref
+            typing.apply(preference: pref)
+            VoxtHaptics.isEnabled = typing.hapticsEnabled
+            if defaultChanged {
+                surfaceMode = pref.defaultMode
+            }
+        }
+    }
+
     /// Reads the app's state: types a new answer, then shows the state.
     func refresh(checkLanguage: Bool = true) {
+        syncTypingPreferenceFromChannel()
         guard let channel else {
             show(.needsFullAccess)
             return

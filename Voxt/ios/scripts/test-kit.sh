@@ -9,6 +9,9 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)" # Voxt/ios
 "$here/scripts/install-hooks.sh" --quiet || true
 "$here/scripts/build-core.sh" macos
+if [ ! -f "$here/VoxtKit/Sources/VoxtIME/Resources/voxt-ime-zh.dat" ]; then
+	python3 "$here/scripts/build-ime-lexicon.py"
+fi
 cd "$here/VoxtKit"
 # SwiftPM does not track libvoxtcore.a: drop the linked tests so that they
 # link the library just built.

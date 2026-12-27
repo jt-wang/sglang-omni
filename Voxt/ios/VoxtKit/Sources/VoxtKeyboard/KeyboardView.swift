@@ -75,21 +75,48 @@ public struct KeyboardView: View {
     #endif
 
     public var body: some View {
-        VStack(spacing: 0) {
-            topBar
-                .frame(height: 42)
-                .padding(.top, 10)
-                .padding(.horizontal, 12)
-            Spacer(minLength: 4)
-            centerStage
-                .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: stageKey)
-            Spacer(minLength: 4)
-            dock
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
+        Group {
+            if model.surfaceMode == .typing {
+                #if os(iOS)
+                TypingKeyboardView(
+                    typing: model.typing,
+                    language: model.language,
+                    showsNextKeyboard: showsNextKeyboard,
+                    nextKeyboard: nextKeyboard,
+                    returnKeyTitle: returnKeyTitle,
+                    returnKeyProminent: returnKeyProminent,
+                    makeNextKeyboardButton: makeNextKeyboardButton,
+                    switchToVoice: { model.setSurfaceMode(.voice) }
+                )
+                #else
+                TypingKeyboardView(
+                    typing: model.typing,
+                    language: model.language,
+                    showsNextKeyboard: showsNextKeyboard,
+                    nextKeyboard: nextKeyboard,
+                    returnKeyTitle: returnKeyTitle,
+                    returnKeyProminent: returnKeyProminent,
+                    switchToVoice: { model.setSurfaceMode(.voice) }
+                )
+                #endif
+            } else {
+                VStack(spacing: 0) {
+                    topBar
+                        .frame(height: 42)
+                        .padding(.top, 10)
+                        .padding(.horizontal, 12)
+                    Spacer(minLength: 4)
+                    centerStage
+                        .animation(VoxtMotion.resolved(VoxtMotion.stage, reduceMotion: reduceMotion), value: stageKey)
+                    Spacer(minLength: 4)
+                    dock
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                }
+                .frame(maxWidth: 600, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
-        .frame(maxWidth: 600, maxHeight: .infinity)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.voxtTheme, theme)
         .tint(theme.colors.ink.color)
         .environment(\.locale, AppLocalization.locale(for: model.language))
@@ -872,6 +899,22 @@ public struct KeyboardView: View {
                     .transition(.opacity)
                 }
 
+                VoxtDockKey(
+                    style: .standard,
+                    width: globeWidth,
+                    height: keyHeight,
+                    isCapsule: true,
+                    accessibilityLabel: K("Typing mode"),
+                    action: {
+                        VoxtHaptics.selection()
+                        model.setSurfaceMode(.typing)
+                    }
+                ) {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 17, weight: .medium))
+                }
+                .accessibilityIdentifier("keyboard.typingMode")
+
                 Spacer(minLength: 16)
 
                 VoxtDockKey(
@@ -987,6 +1030,7 @@ final class KeyboardModelStructureObserver: ObservableObject {
             model.$showPausedWhileClosedPill.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$compileNeededModel.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$idleTimeoutMinutes.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$surfaceMode.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
         ]
 
         Publishers.MergeMany(structural)

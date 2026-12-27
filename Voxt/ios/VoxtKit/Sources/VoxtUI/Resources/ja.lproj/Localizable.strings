@@ -1228,3 +1228,11 @@
 "Your transcripts appear here." = "文字起こし結果がここに表示されます。";
 "Your voice snapshot" = "音声スナップショット";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "「あーカレンさん、えっと 4B の暖房が火曜日から動かなくなってて、うーん、今週だれか見に来てもらえますか？ありがとう」";
+"Default keyboard mode" = "デフォルトのキーボードモード";
+"Typing" = "タイピング";
+"Chinese typing scheme" = "中国語入力方式";
+"Xiaohe Shuangpin" = "小鶴双拼";
+"Full Pinyin" = "全拼ピンイン";
+"Show Xiaohe key hints" = "小鶴キーのヒントを表示";
+"Offline 26-key typing with Xiaohe Shuangpin, Full Pinyin, English, numbers, and punctuation. Switch between voice and typing with one tap on the keyboard." = "小鶴双拼、全拼ピンイン、英語、数字、記号に対応したオフライン26キー入力。キーボード上のワンタップで音声とタイピングを切り替えられます。";
+"Haptic feedback" = "触覚フィードバック";

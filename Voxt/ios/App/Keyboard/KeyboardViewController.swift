@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import VoxtBridge
@@ -14,6 +15,8 @@ private final class KeyboardInputView: UIInputView, UIInputViewAudioFeedback {
 final class KeyboardViewController: UIInputViewController {
     private var model: KeyboardModel?
     private var hostingController: UIHostingController<KeyboardView>?
+    private var heightConstraint: NSLayoutConstraint?
+    private var surfaceModeObserver: AnyCancellable?
     private var lastFullAccess = false
     private var lastNeedsInputModeSwitchKey = false
     private var lastReturnKeyTitle: String?
@@ -54,9 +57,10 @@ final class KeyboardViewController: UIInputViewController {
         addChild(host)
         view.addSubview(host.view)
 
-        let keyboardHeight: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 284 : 248
+        let keyboardHeight = preferredHeight(for: model.surfaceMode)
         let height = view.heightAnchor.constraint(equalToConstant: keyboardHeight)
         height.priority = UILayoutPriority(999)
+        self.heightConstraint = height
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -66,6 +70,7 @@ final class KeyboardViewController: UIInputViewController {
         ])
         host.didMove(toParent: self)
         hostingController = host
+        bindSurfaceModeHeight(to: model)
 
         // Screen lock (including Low Power Mode 30 s auto-lock) fires NSExtensionHostWillResignActive
         // before/even if viewWillDisappear is delayed; immediately persist any active in-keyboard
@@ -173,6 +178,35 @@ final class KeyboardViewController: UIInputViewController {
         lastReturnKeyTitle = returnKey.title
         lastReturnKeyProminent = returnKey.prominent
         hostingController?.rootView = makeRootView(model: model, returnKey: returnKey, showsNextKeyboard: showsNext)
+        if modelReplaced {
+            bindSurfaceModeHeight(to: model)
+        }
+    }
+
+    private func preferredHeight(for mode: KeyboardTypingPreference.SurfaceMode) -> CGFloat {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        switch mode {
+        case .voice:
+            return isPad ? 284 : 248
+        case .typing:
+            // Matches Apple native iOS portrait keyboard (44 pt candidate bar + 4x42 pt rows + 3x12 pt row gaps + 16 pt margins = 264 pt).
+            return isPad ? 316 : 264
+        }
+    }
+
+    private func bindSurfaceModeHeight(to model: KeyboardModel) {
+        surfaceModeObserver?.cancel()
+        heightConstraint?.constant = preferredHeight(for: model.surfaceMode)
+        surfaceModeObserver = model.$surfaceMode
+            .removeDuplicates()
+            .sink { [weak self] mode in
+                guard let self else { return }
+                let target = self.preferredHeight(for: mode)
+                if self.heightConstraint?.constant != target {
+                    self.heightConstraint?.constant = target
+                    self.view.setNeedsLayout()
+                }
+            }
     }
 
     private func makeRootView(model: KeyboardModel, returnKey: (title: String?, prominent: Bool), showsNextKeyboard: Bool) -> KeyboardView {
@@ -263,5 +297,10 @@ private final class ProxyInput: TextInput {
 
     func deleteBackward() {
         proxy?.deleteBackward()
+    }
+
+    func adjustTextPosition(byCharacterOffset offset: Int) {
+        guard offset != 0 else { return }
+        proxy?.adjustTextPosition(byCharacterOffset: offset)
     }
 }

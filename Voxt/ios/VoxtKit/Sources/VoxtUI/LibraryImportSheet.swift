@@ -219,6 +219,69 @@ struct LibraryImportSheet: View {
 }
 
 #if os(iOS)
+/// Native `UIDocumentPickerViewController` configured with `asCopy: true` so `.voxtlibrary`
+/// files exported from another Voxt install, iCloud Drive, or Files providers always copy
+/// cleanly into the app sandbox even when `LSSupportsOpeningDocumentsInPlace` is `false`.
+struct LibraryDocumentPicker: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.voxtLibrary, .data],
+            asCopy: true
+        )
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL) -> Void
+        let onCancel: () -> Void
+
+        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard let picked = urls.first else {
+                onCancel()
+                return
+            }
+            // Stage an immediate copy in tmp before the picker tears down its own inbox copy.
+            let stagedDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("voxt-pick-\(UUID().uuidString)", isDirectory: true)
+            let stagedURL = stagedDir.appendingPathComponent(picked.lastPathComponent)
+            let scoped = picked.startAccessingSecurityScopedResource()
+            defer {
+                if scoped { picked.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+                let data = try Data(contentsOf: picked)
+                try data.write(to: stagedURL, options: .atomic)
+                onPick(stagedURL)
+            } catch {
+                try? FileManager.default.removeItem(at: stagedDir)
+                onPick(picked)
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
+        }
+    }
+}
+
 /// Wraps `UIActivityViewController` for 1-tap Export & AirDrop sharing of a `.voxtlibrary` file,
 /// automatically cleaning up the temporary export when the share sheet closes.
 struct LibraryShareSheet: UIViewControllerRepresentable {

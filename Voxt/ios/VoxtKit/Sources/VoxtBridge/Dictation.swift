@@ -12,6 +12,66 @@ public enum DictationFeature: String, Codable, Sendable {
     case translate
 }
 
+/// Shared keyboard typing preferences synced from the app to the keyboard extension.
+public struct KeyboardTypingPreference: Codable, Equatable, Sendable {
+    public enum SurfaceMode: String, Codable, CaseIterable, Identifiable, Sendable {
+        case voice
+        case typing
+
+        public var id: String { rawValue }
+
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = SurfaceMode(rawValue: raw) ?? .voice
+        }
+    }
+
+    public enum ChineseScheme: String, Codable, CaseIterable, Identifiable, Sendable {
+        case xiaohe
+        case pinyin
+
+        public var id: String { rawValue }
+
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = ChineseScheme(rawValue: raw) ?? .xiaohe
+        }
+    }
+
+    /// Which surface the keyboard opens on (voice stage or 26-key typing).
+    public var defaultMode: SurfaceMode
+    /// Chinese typing scheme (Xiaohe Shuangpin or Full Pinyin).
+    public var chineseScheme: ChineseScheme
+    /// Show subtle Xiaohe final hints on 26-key caps while in Xiaohe mode.
+    public var showXiaoheHints: Bool
+    /// Enable haptic vibration feedback on keyboard taps.
+    public var hapticsEnabled: Bool
+
+    public init(
+        defaultMode: SurfaceMode = .voice,
+        chineseScheme: ChineseScheme = .xiaohe,
+        showXiaoheHints: Bool = true,
+        hapticsEnabled: Bool = true
+    ) {
+        self.defaultMode = defaultMode
+        self.chineseScheme = chineseScheme
+        self.showXiaoheHints = showXiaoheHints
+        self.hapticsEnabled = hapticsEnabled
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case defaultMode, chineseScheme, showXiaoheHints, hapticsEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        defaultMode = try c.decodeIfPresent(SurfaceMode.self, forKey: .defaultMode) ?? .voice
+        chineseScheme = try c.decodeIfPresent(ChineseScheme.self, forKey: .chineseScheme) ?? .xiaohe
+        showXiaoheHints = try c.decodeIfPresent(Bool.self, forKey: .showXiaoheHints) ?? true
+        hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? true
+    }
+}
+
 /// What the keyboard asks the app.
 public struct DictationCommand: Codable, Equatable, Sendable {
     public enum Action: String, Codable, Sendable {
@@ -1111,15 +1171,41 @@ public final class DictationChannel: @unchecked Sendable {
     /// The App Group both targets name in their Info.plist (VoxtAppGroup),
     /// set from the build setting VOXT_APP_GROUP.
     public static var appGroup: String? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "VoxtAppGroup") as? String, !group.isEmpty else { return nil }
-        return group
+        if let group = Bundle.main.object(forInfoDictionaryKey: "VoxtAppGroup") as? String, !group.isEmpty {
+            return group
+        }
+        return derivedAppGroupFromBundleID()
+    }
+
+    /// Derives `group.<mainBundleID>` by stripping known extension suffixes so re-signed / custom
+    /// bundle-ID builds still locate their shared container even if `VoxtAppGroup` wasn't rewritten.
+    private static func derivedAppGroupFromBundleID() -> String? {
+        guard var id = Bundle.main.bundleIdentifier, !id.isEmpty else { return nil }
+        for suffix in [".keyboard", ".liveactivity", ".widget", ".extension"] {
+            if id.hasSuffix(suffix) {
+                id.removeLast(suffix.count)
+                break
+            }
+        }
+        return id.isEmpty ? nil : "group.\(id)"
     }
 
     /// The channel in the App Group's container; nil when the container
     /// cannot be opened (a keyboard without full access, or no group).
     public static func shared(group: String? = appGroup) -> DictationChannel? {
-        guard let group, let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
-        return DictationChannel(directory: container.appendingPathComponent("Dictation", isDirectory: true), name: group)
+        var candidates: [String] = []
+        if let group, !group.isEmpty {
+            candidates.append(group)
+        }
+        if let derived = derivedAppGroupFromBundleID(), !candidates.contains(derived) {
+            candidates.append(derived)
+        }
+        for candidate in candidates {
+            if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: candidate) {
+                return DictationChannel(directory: container.appendingPathComponent("Dictation", isDirectory: true), name: candidate)
+            }
+        }
+        return nil
     }
 
     let directory: URL
@@ -1133,6 +1219,9 @@ public final class DictationChannel: @unchecked Sendable {
     private let stateURL: URL
     private let ackURL: URL
     private let languageURL: URL
+    private let typingURL: URL
+    /// Local IME user-frequency file persisted in the shared App Group container.
+    public let userFrequencyURL: URL
     private let experimentalMicURL: URL
     private let diagEnabledURL: URL
     private let keyboardDiagURL: URL
@@ -1166,6 +1255,8 @@ public final class DictationChannel: @unchecked Sendable {
         stateURL = directory.appendingPathComponent("state.json")
         ackURL = directory.appendingPathComponent("ack.json")
         languageURL = directory.appendingPathComponent("language.json")
+        typingURL = directory.appendingPathComponent("typing.json")
+        userFrequencyURL = directory.appendingPathComponent("ime-user-freq.json")
         experimentalMicURL = directory.appendingPathComponent("experimental_mic.json")
         diagEnabledURL = directory.appendingPathComponent("diag_enabled.json")
         keyboardDiagURL = directory.appendingPathComponent("keyboard_diag.json")
@@ -1299,6 +1390,17 @@ public final class DictationChannel: @unchecked Sendable {
     /// Reads the app's UI language preference, or "" when unset.
     public func language() -> String {
         read(LanguagePreference.self, from: languageURL)?.language ?? ""
+    }
+
+    /// Stores the keyboard's typing preferences so the extension updates immediately.
+    public func setTypingPreference(_ preference: KeyboardTypingPreference) throws {
+        try write(preference, to: typingURL)
+        post(.state)
+    }
+
+    /// Reads the keyboard's typing preferences, or defaults when unset.
+    public func typingPreference() -> KeyboardTypingPreference {
+        read(KeyboardTypingPreference.self, from: typingURL) ?? KeyboardTypingPreference()
     }
 
     /// Stores the non-secret Developer Option config for optional experimental

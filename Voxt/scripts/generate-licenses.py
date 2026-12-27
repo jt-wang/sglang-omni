@@ -612,6 +612,39 @@ def collect_embedded_components(repo_root: Path) -> list[dict[str, str]]:
             }
         )
 
+    # 5. Offline Chinese IME lexicon (rime-wanxiang-data, CC-BY-4.0)
+    ime_resources = (
+        repo_root
+        / "ios"
+        / "VoxtKit"
+        / "Sources"
+        / "VoxtIME"
+        / "Resources"
+    )
+    if (ime_resources / "NOTICE-LEXICON.md").is_file() or (ime_resources / "voxt-ime-zh.dat").is_file():
+        entries.append(
+            {
+                "id": "embedded:rime-wanxiang-data",
+                "name": "rime-wanxiang-data",
+                "author": "amzxyz",
+                "url": "https://github.com/amzxyz/rime-wanxiang-data",
+                "licenseName": "CC-BY-4.0",
+                "licenseText": (
+                    "Wanxiang Simplified Chinese Dictionary (rime-wanxiang-data)\n"
+                    "Source: https://github.com/amzxyz/rime-wanxiang-data\n\n"
+                    "Creative Commons Attribution 4.0 International (CC BY 4.0)\n\n"
+                    "You are free to:\n"
+                    "- Share: copy and redistribute the material in any medium or format for any purpose, even commercially.\n"
+                    "- Adapt: remix, transform, and build upon the material for any purpose, even commercially.\n\n"
+                    "Under the following terms:\n"
+                    "- Attribution: You must give appropriate credit, provide a link to the license, and indicate if changes were made.\n"
+                    "  Changes made for VoxtIME: tone marks stripped to canonical toneless Mandarin syllables, filtered to common characters "
+                    "and balanced high-frequency phrases, converted to log10 weights, and packed into a read-only binary mmap format (voxt-ime-zh.dat).\n\n"
+                    "Full license text: https://creativecommons.org/licenses/by/4.0/legalcode"
+                ),
+            }
+        )
+
     return entries
 
 

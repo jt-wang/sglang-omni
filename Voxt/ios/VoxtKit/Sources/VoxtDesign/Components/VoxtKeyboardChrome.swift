@@ -6,6 +6,9 @@ import UIKit
 /// Shared pre-warmed tactile haptics & system input click feedback across App and Keyboard.
 @MainActor
 public enum VoxtHaptics {
+    /// Global switch allowing keyboard users to disable all haptic vibration feedback.
+    public static var isEnabled = true
+
     #if os(iOS)
     private static let lightGenerator: UIImpactFeedbackGenerator = {
         let g = UIImpactFeedbackGenerator(style: .light)
@@ -33,6 +36,7 @@ public enum VoxtHaptics {
     #endif
 
     public static func lightImpact() {
+        guard isEnabled else { return }
         #if os(iOS)
         lightGenerator.impactOccurred()
         lightGenerator.prepare()
@@ -40,6 +44,7 @@ public enum VoxtHaptics {
     }
 
     public static func mediumImpact() {
+        guard isEnabled else { return }
         #if os(iOS)
         mediumGenerator.impactOccurred()
         mediumGenerator.prepare()
@@ -47,6 +52,7 @@ public enum VoxtHaptics {
     }
 
     public static func selection() {
+        guard isEnabled else { return }
         #if os(iOS)
         selectionGenerator.selectionChanged()
         selectionGenerator.prepare()
@@ -54,6 +60,7 @@ public enum VoxtHaptics {
     }
 
     public static func success() {
+        guard isEnabled else { return }
         #if os(iOS)
         notificationGenerator.notificationOccurred(.success)
         notificationGenerator.prepare()
@@ -61,6 +68,7 @@ public enum VoxtHaptics {
     }
 
     public static func warning() {
+        guard isEnabled else { return }
         #if os(iOS)
         notificationGenerator.notificationOccurred(.warning)
         notificationGenerator.prepare()

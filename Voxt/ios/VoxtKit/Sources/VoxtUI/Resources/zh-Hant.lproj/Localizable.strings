@@ -1228,3 +1228,11 @@
 "Your transcripts appear here." = "您的轉錄內容會顯示在這裡。";
 "Your voice snapshot" = "您的語音紀錄";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "「嗨 Karen，嗯，4B 的暖氣星期二就壞了，呃，這週能派人來看看嗎？謝謝」";
+"Default keyboard mode" = "鍵盤預設模式";
+"Typing" = "打字";
+"Chinese typing scheme" = "中文打字方案";
+"Xiaohe Shuangpin" = "小鶴雙拼";
+"Full Pinyin" = "全拼";
+"Show Xiaohe key hints" = "顯示小鶴鍵位提示";
+"Offline 26-key typing with Xiaohe Shuangpin, Full Pinyin, English, numbers, and punctuation. Switch between voice and typing with one tap on the keyboard." = "離線 26 鍵打字，支援小鶴雙拼、全拼、英文、數字和標點，可在鍵盤上一鍵切換語音和打字模式。";
+"Haptic feedback" = "觸感回饋";

@@ -124,6 +124,18 @@ targets:
     dependencies:
       - package: VoxtKit
         product: VoxtKeyboard
+    postBuildScripts:
+      - name: Build and embed Chinese IME lexicon
+        script: |
+          LEXICON="$SRCROOT/../VoxtKit/Sources/VoxtIME/Resources/voxt-ime-zh.dat"
+          if [ ! -f "$LEXICON" ]; then
+            python3 "$SRCROOT/../scripts/build-ime-lexicon.py" --output "$LEXICON"
+          fi
+          DEST_DIR="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          if [ ! -f "$DEST_DIR/VoxtKit_VoxtIME.bundle/voxt-ime-zh.dat" ]; then
+            cp -f "$LEXICON" "$DEST_DIR/voxt-ime-zh.dat"
+          fi
+        basedOnDependencyAnalysis: false
     settings:
       base:
         PRODUCT_NAME: VoxtKeyboardExtension
@@ -133,6 +145,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: NO # build-ime-lexicon.py writes ../VoxtKit/Sources/VoxtIME/Resources/voxt-ime-zh.dat
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Support/Keyboard-Info.plist
         CODE_SIGN_ENTITLEMENTS: Support/Keyboard.entitlements

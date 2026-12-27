@@ -19,6 +19,7 @@ public struct RootView: View {
     private enum RootModalSheet: Identifiable {
         case appUpdate(AppUpdateChannelRelease)
         case featureOnboarding([FeatureSpotlightID])
+        case libraryPicker
         case libraryImport(Library, String?)
         case reselectSpeech
         case reselectLanguage
@@ -29,6 +30,8 @@ public struct RootView: View {
                 return "update-\(release.latestBuild)"
             case .featureOnboarding(let items):
                 return "onboarding-\(items.map(\.rawValue).joined(separator: ","))"
+            case .libraryPicker:
+                return "library-picker"
             case .libraryImport(_, let filename):
                 return "library-\(filename ?? "import")"
             case .reselectSpeech:
@@ -63,6 +66,11 @@ public struct RootView: View {
         if model.isAppUpdateMandatory, let release = model.availableAppUpdate {
             return .appUpdate(release)
         }
+        #if os(iOS)
+        if model.choosingLibrary {
+            return .libraryPicker
+        }
+        #endif
         if let library = model.pendingLibrary {
             return .libraryImport(library, model.pendingLibraryFilename)
         }
@@ -84,6 +92,8 @@ public struct RootView: View {
             set: { next in
                 guard next == nil else { return }
                 switch activeRootSheet {
+                case .libraryPicker:
+                    model.choosingLibrary = false
                 case .libraryImport:
                     model.cancelLibrary()
                 case .appUpdate:
@@ -185,9 +195,10 @@ public struct RootView: View {
         }
         .voxtThemed()
         .environment(\.locale, model.uiLocale)
+        #if !os(iOS)
         .background(
             Color.clear
-                .fileImporter(isPresented: $model.choosingLibrary, allowedContentTypes: [.voxtLibrary]) { result in
+                .fileImporter(isPresented: $model.choosingLibrary, allowedContentTypes: [.voxtLibrary, .data]) { result in
                     switch result {
                     case .success(let url):
                         Task { @MainActor in
@@ -199,6 +210,7 @@ public struct RootView: View {
                     }
                 }
         )
+        #endif
         .sheet(item: activeRootSheetBinding) { sheet in
             switch sheet {
             case .appUpdate(let release):
@@ -207,6 +219,24 @@ public struct RootView: View {
             case .featureOnboarding(let items):
                 FeatureOnboardingSheet(model: model, items: items)
                     .voxtThemed()
+            case .libraryPicker:
+                #if os(iOS)
+                LibraryDocumentPicker(
+                    onPick: { url in
+                        model.choosingLibrary = false
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(300))
+                            model.openLibrary(url)
+                        }
+                    },
+                    onCancel: {
+                        model.choosingLibrary = false
+                    }
+                )
+                .ignoresSafeArea()
+                #else
+                EmptyView()
+                #endif
             case .libraryImport(let library, let filename):
                 LibraryImportSheet(
                     model: model,

@@ -549,9 +549,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var inKeyboardMicPromptDismissed = false
         /// Idle timeout before releasing the main-app background microphone hold.
         public var idleTimeout: BackgroundMicIdleTimeout = .fiveMinutes
+        /// Offline 26-key typing preferences (default mode, Xiaohe/Pinyin scheme, keycap hints).
+        public var typing = KeyboardTypingPreference()
 
         enum CodingKeys: String, CodingKey {
-            case ready, inKeyboardMicPromptDismissed, idleTimeout
+            case ready, inKeyboardMicPromptDismissed, idleTimeout, typing
         }
 
         public init(from decoder: Decoder) throws {
@@ -560,6 +562,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             inKeyboardMicPromptDismissed = try c.decodeIfPresent(Bool.self, forKey: .inKeyboardMicPromptDismissed) ?? false
             let rawTimeout = try c.decodeIfPresent(String.self, forKey: .idleTimeout)
             idleTimeout = rawTimeout.flatMap(BackgroundMicIdleTimeout.init) ?? .fiveMinutes
+            typing = try c.decodeIfPresent(KeyboardTypingPreference.self, forKey: .typing) ?? KeyboardTypingPreference()
         }
     }
 

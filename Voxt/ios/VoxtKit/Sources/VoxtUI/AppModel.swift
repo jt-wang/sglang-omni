@@ -104,6 +104,9 @@ public final class AppModel: ObservableObject {
                 let chinese = showsChinese
                 languages.sort { $0.displayName(chinese: chinese) < $1.displayName(chinese: chinese) }
             }
+            if settings.keyboard.typing != oldValue.keyboard.typing {
+                try? channel?.setTypingPreference(settings.keyboard.typing)
+            }
             if settings.diagnostics != oldValue.diagnostics {
                 DiagnosticsLog.shared.setConfig(settings.diagnostics)
                 try? channel?.setDiagnosticsEnabled(settings.diagnostics.enabled)
@@ -569,6 +572,7 @@ public final class AppModel: ObservableObject {
             TelemetryAnalytics.recordInterruptedBackgroundRun(killedBG)
         }
         try? channel?.setLanguage(loaded.general.language)
+        try? channel?.setTypingPreference(loaded.keyboard.typing)
         // Fall back to Apple Speech if a restored backup selected Qwen3-ASR ANE on an unsupported device.
         if loaded.speech.engine == .onDevice,
            loaded.speech.effectiveLocalModel == .qwen3ASR17BANE,
@@ -4409,12 +4413,19 @@ public final class AppModel: ObservableObject {
         defer {
             if scoped { url.stopAccessingSecurityScopedResource() }
             Self.cleanupInboxCopyIfNeeded(url)
+            let parent = url.deletingLastPathComponent()
+            if parent.lastPathComponent.hasPrefix("voxt-pick-") {
+                try? FileManager.default.removeItem(at: parent)
+            }
         }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let copy = dir.appendingPathComponent("import.voxtlibrary")
-        try FileManager.default.copyItem(at: url, to: copy)
+        let data = try await Task.detached(priority: .userInitiated) {
+            try Data(contentsOf: url)
+        }.value
+        try data.write(to: copy, options: .atomic)
         return try await core.readLibrary(at: copy.path, snippets: settings.snippets)
     }
 

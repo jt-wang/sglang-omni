@@ -1228,3 +1228,11 @@
 "Your transcripts appear here." = "Здесь появятся ваши расшифровки.";
 "Your voice snapshot" = "Ваша голосовая сводка";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "«привет, карен, эээ, в квартире 4B во вторник сломался обогреватель, мм, можешь прислать кого-нибудь на этой неделе? спасибо»";
+"Default keyboard mode" = "Режим клавиатуры по умолчанию";
+"Typing" = "Ввод текста";
+"Chinese typing scheme" = "Схема китайского ввода";
+"Xiaohe Shuangpin" = "Xiaohe Shuangpin";
+"Full Pinyin" = "Полный пиньинь";
+"Show Xiaohe key hints" = "Показывать подсказки клавиш Xiaohe";
+"Offline 26-key typing with Xiaohe Shuangpin, Full Pinyin, English, numbers, and punctuation. Switch between voice and typing with one tap on the keyboard." = "Офлайн-ввод на 26 клавишах с Xiaohe Shuangpin, полным пиньинем, английским, цифрами и пунктуацией. Переключайтесь между голосом и вводом одним касанием на клавиатуре.";
+"Haptic feedback" = "Тактильный отклик";

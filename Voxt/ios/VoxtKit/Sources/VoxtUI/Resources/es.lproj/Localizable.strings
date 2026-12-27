@@ -1228,3 +1228,11 @@
 "Your transcripts appear here." = "Tus transcripciones aparecerán aquí.";
 "Your voice snapshot" = "Tu resumen de voz";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“hola karen em la calefacción del 4B dejó de funcionar el martes, eh, ¿puedes enviar a alguien esta semana? gracias”";
+"Default keyboard mode" = "Modo de teclado predeterminado";
+"Typing" = "Escritura";
+"Chinese typing scheme" = "Esquema de escritura china";
+"Xiaohe Shuangpin" = "Xiaohe Shuangpin";
+"Full Pinyin" = "Pinyin completo";
+"Show Xiaohe key hints" = "Mostrar pistas de teclas Xiaohe";
+"Offline 26-key typing with Xiaohe Shuangpin, Full Pinyin, English, numbers, and punctuation. Switch between voice and typing with one tap on the keyboard." = "Escritura sin conexión de 26 teclas con Xiaohe Shuangpin, Pinyin completo, inglés, números y puntuación. Cambia entre voz y escritura con un toque en el teclado.";
+"Haptic feedback" = "Respuesta háptica";

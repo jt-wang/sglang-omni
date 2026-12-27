@@ -1228,3 +1228,11 @@
 "Your transcripts appear here." = "받아쓴 기록이 여기에 표시됩니다.";
 "Your voice snapshot" = "나의 음성 스냅샷";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“안녕하세요 카렌, 음 4B호 히터가 화요일부터 안 나오는데, 어 이번 주에 사람 좀 보내주실 수 있나요? 감사합니다”";
+"Default keyboard mode" = "기본 키보드 모드";
+"Typing" = "타이핑";
+"Chinese typing scheme" = "중국어 입력 방식";
+"Xiaohe Shuangpin" = "샤오허 솽핀";
+"Full Pinyin" = "전체 병음";
+"Show Xiaohe key hints" = "샤오허 키 힌트 표시";
+"Offline 26-key typing with Xiaohe Shuangpin, Full Pinyin, English, numbers, and punctuation. Switch between voice and typing with one tap on the keyboard." = "샤오허 솽핀, 전체 병음, 영어, 숫자 및 문장 부호를 지원하는 오프라인 26키 타이핑. 키보드에서 한 번의 탭으로 음성과 타이핑을 전환할 수 있습니다.";
+"Haptic feedback" = "햅틱 피드백";
