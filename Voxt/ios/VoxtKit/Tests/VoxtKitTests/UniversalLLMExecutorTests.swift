@@ -334,6 +334,53 @@ struct UniversalLLMExecutorTests {
         #expect(UniversalLLMExecutor.defaultReasoningEffort(for: "gpt-5.2-codex") == nil)
     }
 
+    @Test(arguments: [
+        "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra",
+        "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol",
+        "gpt-6.1-terra", "gpt-6-luna", "openai/gpt-6-luna",
+    ])
+    func gpt6UsesDefaultSamplingAndReasoningEffort(model: String) async throws {
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "openai",
+            model: model,
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer")
+        )
+        MockLLMURLProtocol.handler = { request in
+            let body = try #require(JSONSerialization.jsonObject(with: readBody(request)) as? [String: Any])
+            #expect(body["temperature"] == nil)
+            #expect(body["reasoning_effort"] == nil)
+            #expect(body["max_completion_tokens"] as? Int == 2048)
+            let reply = Data(#"{"choices":[{"message":{"content":"ok"}}]}"#.utf8)
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, reply)
+        }
+        let result = try await executor.execute(plan: plan, secret: "test", system: "sys", user: "usr", session: makeMockSession())
+        #expect(result == "ok")
+    }
+
+    @Test func gpt6DoesNotRetryAnUnrelatedUnsupportedValue() async throws {
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "gpt-6.3-astra",
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer")
+        )
+        var attempts = 0
+        MockLLMURLProtocol.handler = { request in
+            attempts += 1
+            let reply = Data(#"{"error":{"message":"Unsupported value: invalid model"}}"#.utf8)
+            return (HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!, reply)
+        }
+        await #expect(throws: UniversalLLMError.self) {
+            _ = try await executor.execute(plan: plan, secret: "test", system: "sys", user: "usr", session: makeMockSession())
+        }
+        #expect(attempts == 1)
+    }
+
     @Test func reasoningEffort400RetriesOnceWithoutReasoningEffortAndSucceeds() async throws {
         let session = makeMockSession()
         let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())

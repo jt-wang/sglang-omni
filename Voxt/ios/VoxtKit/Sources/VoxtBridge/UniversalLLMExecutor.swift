@@ -550,6 +550,7 @@ public struct UniversalLLMExecutor: Sendable {
                 let lowerDetail = detail.lowercased()
                 let isReasoningRejection = allowReasoningEffort
                     && Self.isReasoningModel(plan.model)
+                    && body["reasoning_effort"] != nil
                     && (lowerDetail.contains("reasoning_effort") || lowerDetail.contains("unsupported value"))
                 if isReasoningRejection {
                     return try await executeWithAuthRetry(
@@ -941,7 +942,9 @@ public struct UniversalLLMExecutor: Sendable {
 
     private static func isReasoningModel(_ model: String) -> Bool {
         let base = normalizedModelID(model)
-        return base.hasPrefix("gpt-5") || base.hasPrefix("o1") || base.hasPrefix("o3") || base.hasPrefix("o4")
+        return base.hasPrefix("gpt-5")
+            || base == "gpt-6" || base.hasPrefix("gpt-6-") || base.hasPrefix("gpt-6.")
+            || base.hasPrefix("o1") || base.hasPrefix("o3") || base.hasPrefix("o4")
     }
 
     private static func normalizedModelID(_ model: String) -> String {
