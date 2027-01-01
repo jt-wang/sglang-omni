@@ -1045,6 +1045,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             var realtimeResolved = false
             var streamedResult = ""
             var fallbackReason: String?
+            var sonioxConfidenceStats: SonioxConfidenceStats?
 
             if let activeStreamer, (!hasResumedPrefix || !carriedTranscript.isEmpty) {
                 let outcome = await activeStreamer.finish(trailingPCM: trailingPCM)
@@ -1052,6 +1053,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 turns = outcome.completedTurns
                 fallbackReason = outcome.fallbackReason
                 gainDB = outcome.appliedGainDB
+                sonioxConfidenceStats = outcome.sonioxConfidenceStats
                 if let streamed = outcome.text, !streamed.isEmpty {
                     streamedResult = Self.joinTranscripts(carriedTranscript, streamed)
                     path = hasResumedPrefix ? "realtime_resumed" : "realtime"
@@ -1276,6 +1278,12 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 event: "kb.webkit.timing",
                 detail: "path=\(path) codec=\(audioCodec) wsMs=\(wsMs) turns=\(turns) headStart=\(headStart) stopToAudioMs=\(stopToAudioMs) wavKB=\(uploadKB) asrMs=\(asrMs) llmMs=\(reportedLlmMs ?? 0) llmStatus=\(llmStatus) llmModel=\(resolvedModel) totalStopMs=\(totalStopMs)"
             )
+            if let sonioxConfidenceStats {
+                channelRef?.appendKeyboardDiagnostic(
+                    event: "kb.webkit.soniox_conf",
+                    detail: sonioxConfidenceStats.compactDiagnosticDetail(includeText: config.includeDiagnosticsText)
+                )
+            }
             if config.includeDiagnosticsText {
                 let rawPreview = transcript.replacingOccurrences(of: "\n", with: " ").prefix(180)
                 let outPreview = cleaned.replacingOccurrences(of: "\n", with: " ").prefix(180)

@@ -21,19 +21,22 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         public let completedTurns: Int
         public let fallbackReason: String?
         public let appliedGainDB: Double
+        public let sonioxConfidenceStats: SonioxConfidenceStats?
 
         public init(
             text: String?,
             wsConnectMs: Int,
             completedTurns: Int,
             fallbackReason: String?,
-            appliedGainDB: Double = 0.0
+            appliedGainDB: Double = 0.0,
+            sonioxConfidenceStats: SonioxConfidenceStats? = nil
         ) {
             self.text = text
             self.wsConnectMs = wsConnectMs
             self.completedTurns = completedTurns
             self.fallbackReason = fallbackReason
             self.appliedGainDB = appliedGainDB
+            self.sonioxConfidenceStats = sonioxConfidenceStats
         }
     }
 
@@ -95,6 +98,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
     private var sonioxSettled = ""
     private var sonioxProvisional = ""
     private var sonioxTurns = 0
+    private var sonioxConfidence = SonioxConfidenceAccumulator()
     private var finishing = false
     private var commitPending = false
     private var awaitingItemID: String?
@@ -324,6 +328,12 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         lock.withLock { joinedLocked() }
     }
 
+    public var sonioxConfidenceStats: SonioxConfidenceStats? {
+        lock.withLock {
+            mode == .sonioxRealtime ? sonioxConfidence.snapshot() : nil
+        }
+    }
+
     public func start() {
         let ws: URLSessionWebSocketTask? = lock.withLock {
             guard !closed, task == nil else { return nil }
@@ -414,7 +424,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                         wsConnectMs: wsConnectMs,
                         completedTurns: completed.count,
                         fallbackReason: text.isEmpty ? (failedReason ?? "closed") : nil,
-                        appliedGainDB: softAGC.meanAppliedGainDB
+                        appliedGainDB: softAGC.meanAppliedGainDB,
+                        sonioxConfidenceStats: (mode == .sonioxRealtime ? sonioxConfidence.snapshot() : nil)
                     )), false)
                 }
                 if let reason = failedReason {
@@ -424,7 +435,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                         wsConnectMs: wsConnectMs,
                         completedTurns: completed.count,
                         fallbackReason: text.isEmpty ? reason : nil,
-                        appliedGainDB: softAGC.meanAppliedGainDB
+                        appliedGainDB: softAGC.meanAppliedGainDB,
+                        sonioxConfidenceStats: (mode == .sonioxRealtime ? sonioxConfidence.snapshot() : nil)
                     )), false)
                 }
                 guard ready, task != nil else {
@@ -1007,6 +1019,9 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         struct Token: Decodable {
             let text: String?
             let is_final: Bool?
+            let confidence: Double?
+            let start_ms: Int?
+            let end_ms: Int?
         }
         let tokens: [Token]?
         let finished: Bool?
@@ -1045,6 +1060,12 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                     }
                     if tok.is_final == true {
                         sonioxSettled += t
+                        sonioxConfidence.record(
+                            text: t,
+                            confidence: tok.confidence,
+                            startMs: tok.start_ms,
+                            endMs: tok.end_ms
+                        )
                         if t.contains("。") || t.contains("！") || t.contains("？") || t.contains(".") || t.contains("!") || t.contains("?") {
                             boundary = true
                         }
@@ -1236,7 +1257,8 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
                 wsConnectMs: wsConnectMs,
                 completedTurns: turns,
                 fallbackReason: text.isEmpty ? (fallbackReason ?? failedReason ?? "empty") : nil,
-                appliedGainDB: softAGC.meanAppliedGainDB
+                appliedGainDB: softAGC.meanAppliedGainDB,
+                sonioxConfidenceStats: (mode == .sonioxRealtime ? sonioxConfidence.snapshot() : nil)
             )
             return (cont, outcome)
         }

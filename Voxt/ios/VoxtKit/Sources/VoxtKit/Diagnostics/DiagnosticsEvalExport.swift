@@ -146,6 +146,7 @@ public struct DiagnosticsEvalSample: Codable, Equatable, Sendable {
     public var audioFile: String?
     public var audioStats: AudioStats?
     public var timing: Timing?
+    public var sonioxConfidence: SonioxConfidenceStats?
     public var breakdown: PerformanceStageBreakdown?
     public var warning: String?
 
@@ -161,6 +162,7 @@ public struct DiagnosticsEvalSample: Codable, Equatable, Sendable {
         audioFile: String? = nil,
         audioStats: AudioStats? = nil,
         timing: Timing? = nil,
+        sonioxConfidence: SonioxConfidenceStats? = nil,
         breakdown: PerformanceStageBreakdown? = nil,
         warning: String? = nil
     ) {
@@ -175,6 +177,7 @@ public struct DiagnosticsEvalSample: Codable, Equatable, Sendable {
         self.audioFile = audioFile
         self.audioStats = audioStats
         self.timing = timing
+        self.sonioxConfidence = sonioxConfidence
         self.breakdown = breakdown
         self.warning = warning
     }
@@ -230,12 +233,23 @@ extension DiagnosticsLog {
         var allRedactions: [String] = []
         var pendingAudio: DiagnosticsEvalSample.AudioStats?
         var pendingTiming: DiagnosticsEvalSample.Timing?
+        var pendingSonioxConfidence: SonioxConfidenceStats?
         var pendingStart: Date?
 
         func recordRedactions(_ cats: [String]) {
             for c in cats where !allRedactions.contains(c) {
                 allRedactions.append(c)
             }
+        }
+
+        func anonymizedConfidence(_ stats: SonioxConfidenceStats?) -> SonioxConfidenceStats? {
+            guard anonymize, var copy = stats else { return stats }
+            for i in copy.lowConfidenceTokens.indices where !copy.lowConfidenceTokens[i].text.isEmpty {
+                let res = DiagnosticsRedactor.anonymize(copy.lowConfidenceTokens[i].text)
+                copy.lowConfidenceTokens[i].text = res.text
+                recordRedactions(res.categories)
+            }
+            return copy
         }
 
         func flushIfText(raw: String, out: String, at timestamp: Date) {
@@ -266,31 +280,36 @@ extension DiagnosticsLog {
                 durationSeconds: durSec,
                 audioFile: nil,
                 audioStats: pendingAudio,
-                timing: pendingTiming
+                timing: pendingTiming,
+                sonioxConfidence: anonymizedConfidence(pendingSonioxConfidence)
             ))
             pendingAudio = nil
             pendingTiming = nil
+            pendingSonioxConfidence = nil
             pendingStart = nil
         }
 
         for entry in entries {
             switch entry.event {
             case "kb.webkit.start":
-                if pendingAudio != nil || pendingTiming != nil {
+                if pendingAudio != nil || pendingTiming != nil || pendingSonioxConfidence != nil {
                     pendingAudio = nil
                     pendingTiming = nil
+                    pendingSonioxConfidence = nil
                 }
                 pendingStart = entry.timestamp
             case "kb.webkit.audio":
                 pendingAudio = parseAudioStats(entry.detail)
             case "kb.webkit.timing":
                 pendingTiming = parseTiming(entry.detail)
+            case "kb.webkit.soniox_conf":
+                pendingSonioxConfidence = SonioxConfidenceStats.parseDiagnosticDetail(entry.detail)
             case "kb.webkit.text":
                 let (raw, out) = parseTextPair(entry.detail)
                 flushIfText(raw: raw, out: out, at: entry.timestamp)
             case "kb.webkit.delivered", "kb.webkit.recovery", "kb.webkit.interrupted_delivered", "kb.webkit.interrupted_recovery":
                 // If text capture was off, still preserve timing + audio telemetry as an eval sample.
-                if pendingTiming != nil || pendingAudio != nil {
+                if pendingTiming != nil || pendingAudio != nil || pendingSonioxConfidence != nil {
                     let ts = iso.string(from: entry.timestamp)
                     let stamp = Self.compactSampleStamp(from: entry.timestamp)
                     samples.append(DiagnosticsEvalSample(
@@ -304,10 +323,12 @@ extension DiagnosticsLog {
                         durationSeconds: pendingAudio?.rawMs.map { Double($0) / 1000.0 },
                         audioFile: nil,
                         audioStats: pendingAudio,
-                        timing: pendingTiming
+                        timing: pendingTiming,
+                        sonioxConfidence: anonymizedConfidence(pendingSonioxConfidence)
                     ))
                     pendingAudio = nil
                     pendingTiming = nil
+                    pendingSonioxConfidence = nil
                     pendingStart = nil
                 }
             default:
@@ -528,6 +549,7 @@ extension DiagnosticsLog {
             audioFile: audioArchivePath,
             audioStats: matched?.audioStats,
             timing: effectiveTiming,
+            sonioxConfidence: matched?.sonioxConfidence,
             breakdown: entry.metrics?.breakdown,
             warning: warning.isEmpty ? nil : warning
         )
@@ -572,6 +594,9 @@ extension DiagnosticsLog {
         }
         if let t = effectiveTiming {
             lines.append("Timing: path=\(t.path ?? "-") turns=\(t.turns ?? 0) headStart=\(t.headStart ?? "-") asrMs=\(t.asrMs ?? -1) llmMs=\(t.llmMs ?? -1) model=\(t.llmModel ?? "-") totalStopMs=\(t.totalStopMs ?? -1)")
+        }
+        if let sc = matched?.sonioxConfidence {
+            lines.append(String(format: "SonioxConf: n=%d min=%.4f mean=%.4f low=%d", sc.tokenCount, sc.minConfidence, sc.meanConfidence, sc.lowConfidenceTokens.count))
         }
         if let bd = entry.metrics?.breakdown {
             let asrSubs = bd.asrSubStages.map { "\($0.kind.rawValue)=\($0.ms)ms\($0.state.map { "(\($0))" } ?? "")" }.joined(separator: ",")
