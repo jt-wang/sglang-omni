@@ -321,6 +321,102 @@ extension DiagnosticsLog {
         return (samples, allRedactions)
     }
 
+    /// Pairs raw audio snapshots to keyboard eval samples strictly by timestamp proximity (<= 45 s)
+    /// and duration agreement (`abs(refDur - sampleDur) <= max(2.5, sampleDur * 0.25)`), ignoring
+    /// `cleaned` derivatives and ensuring each audio file is assigned at most once.
+    public static func attachMatchingAudioReferences(
+        to samples: inout [DiagnosticsEvalSample],
+        audioRefs: [AudioSnapshotReference],
+        maxTimeDeltaSeconds: TimeInterval = 45.0
+    ) {
+        let rawRefs = audioRefs.filter { ref in
+            let name = (ref.archivePath as NSString).lastPathComponent.lowercased()
+            return !name.contains("cleaned")
+        }
+        guard !rawRefs.isEmpty, !samples.isEmpty else { return }
+
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoPlain = ISO8601DateFormatter()
+
+        let refDurations: [Double] = rawRefs.map { estimatedWAVDurationSeconds(for: $0) }
+        let sampleDates: [Date?] = samples.map { isoFrac.date(from: $0.timestamp) ?? isoPlain.date(from: $0.timestamp) }
+
+        struct CandidatePair {
+            let sampleIdx: Int
+            let refIdx: Int
+            let timeDelta: TimeInterval
+        }
+
+        var candidates: [CandidatePair] = []
+        for sIdx in samples.indices {
+            guard samples[sIdx].audioFile == nil, let sDate = sampleDates[sIdx] else { continue }
+            let sDur = samples[sIdx].durationSeconds ?? 0
+            for rIdx in rawRefs.indices {
+                let delta = abs(rawRefs[rIdx].capturedAt.timeIntervalSince(sDate))
+                guard delta <= maxTimeDeltaSeconds else { continue }
+                let rDur = refDurations[rIdx]
+                if sDur > 0, rDur > 0 {
+                    let allowed = max(2.5, sDur * 0.25)
+                    guard abs(rDur - sDur) <= allowed else { continue }
+                }
+                candidates.append(CandidatePair(sampleIdx: sIdx, refIdx: rIdx, timeDelta: delta))
+            }
+        }
+
+        candidates.sort { $0.timeDelta < $1.timeDelta }
+        var usedSamples = Set<Int>()
+        var usedRefs = Set<Int>()
+        for pair in candidates {
+            guard !usedSamples.contains(pair.sampleIdx), !usedRefs.contains(pair.refIdx) else { continue }
+            samples[pair.sampleIdx].audioFile = rawRefs[pair.refIdx].archivePath
+            usedSamples.insert(pair.sampleIdx)
+            usedRefs.insert(pair.refIdx)
+        }
+    }
+
+    private static func estimatedWAVDurationSeconds(for ref: AudioSnapshotReference) -> Double {
+        if let data = try? Data(contentsOf: ref.fileURL, options: .mappedIfSafe), data.count >= 44 {
+            func readU16(_ offset: Int) -> UInt16 {
+                UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+            }
+            func readU32(_ offset: Int) -> UInt32 {
+                UInt32(data[offset])
+                    | (UInt32(data[offset + 1]) << 8)
+                    | (UInt32(data[offset + 2]) << 16)
+                    | (UInt32(data[offset + 3]) << 24)
+            }
+            if data.prefix(4) == Data("RIFF".utf8), data.subdata(in: 8..<12) == Data("WAVE".utf8) {
+                var offset = 12
+                var byteRate: UInt32 = 0
+                var dataBytes: UInt32 = 0
+                while offset + 8 <= data.count {
+                    let chunkID = String(decoding: data.subdata(in: offset..<(offset + 4)), as: UTF8.self)
+                    let chunkSize = readU32(offset + 4)
+                    if chunkID == "fmt ", offset + 24 <= data.count {
+                        let sampleRate = readU32(offset + 12)
+                        let channels = UInt32(readU16(offset + 10))
+                        let bitsPerSample = UInt32(readU16(offset + 22))
+                        byteRate = readU32(offset + 16)
+                        if byteRate == 0, sampleRate > 0, channels > 0, bitsPerSample > 0 {
+                            byteRate = sampleRate * channels * (bitsPerSample / 8)
+                        }
+                    } else if chunkID == "data" {
+                        dataBytes = min(chunkSize, UInt32(max(0, data.count - (offset + 8))))
+                        break
+                    }
+                    let padded = Int(chunkSize) + (Int(chunkSize) & 1)
+                    offset += 8 + max(0, padded)
+                }
+                if byteRate > 0, dataBytes > 0 {
+                    return Double(dataBytes) / Double(byteRate)
+                }
+            }
+        }
+        guard ref.byteCount > 44 else { return 0 }
+        return Double(ref.byteCount - 44) / 32_000.0
+    }
+
     /// Packages a single History entry (lossless ALAC raw + optional DSP-cleaned track + raw ASR +
     /// cleaned output + correlated keyboard timing/SNR + DSP metrics + config) into one clean `.zip`
     /// ready for 1-tap sharing and 1-command offline eval ingestion.

@@ -977,16 +977,14 @@ public final class DiagnosticsLog: @unchecked Sendable {
 
             let cutoff = timeRange.cutoffDate(from: now)
             let filteredKB = cutoff.map { cut in keyboardEvents.filter { $0.timestamp >= cut } } ?? keyboardEvents
-            let latestRawAudio = audioRefs.first(where: { $0.archivePath == "audio/raw.wav" })?.archivePath
-                ?? audioRefs.first?.archivePath
             let extracted = Self.extractKeyboardEvalSamples(
                 from: filteredKB,
                 lang: effectiveSnapshot.mainLanguage,
-                latestAudioFile: latestRawAudio,
                 anonymize: anonymize
             )
             var samples = extracted.samples
             var redactions = extracted.redactions
+            Self.attachMatchingAudioReferences(to: &samples, audioRefs: audioRefs)
 
             // Backfill structured HistoryEntry text when the user enabled text diagnostics
             // after reproducing an issue (so existing structured history isn't dropped).

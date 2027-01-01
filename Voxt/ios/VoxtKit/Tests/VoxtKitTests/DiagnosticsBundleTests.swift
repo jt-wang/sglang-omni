@@ -1010,4 +1010,172 @@ struct DiagnosticsBundleTests {
         }
         #expect(SettingsView.showsDeveloperRow(query: "zzzz") == false)
     }
+
+    // MARK: - Audio-to-sample pairing tests
+
+    @Test func staleAudioSnapshotOutsideTimeWindowNotAttached() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-stale-audio-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let audioDir = root.appendingPathComponent("audio", isDirectory: true)
+        try FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
+        let base = Date(timeIntervalSince1970: 1_765_010_000)
+
+        let rawURL = audioDir.appendingPathComponent("voxt-last-raw.wav")
+        let wav = WAV.encode([Float](repeating: 0.05, count: 16_000 * 6), sampleRate: 16_000)
+        try wav.write(to: rawURL)
+        try FileManager.default.setAttributes([.modificationDate: base.addingTimeInterval(120)], ofItemAtPath: rawURL.path)
+
+        let log = DiagnosticsLog(maxEvents: 50, audioComparisonDir: audioDir)
+        log.setConfig(DiagnosticsConfig(enabled: true, includeTextContent: true, includeAudioDiagnostics: true))
+        let kb: [DictationChannel.KeyboardDiagnosticEntry] = [
+            .init(timestamp: base.addingTimeInterval(-6), event: "kb.webkit.start", detail: ""),
+            .init(timestamp: base, event: "kb.webkit.audio", detail: "rawMs=6000 p10=-60.0 p90=-25.0 snr=35.0 clipped=0"),
+            .init(timestamp: base, event: "kb.webkit.text", detail: "raw=测试音频时间窗口 | out=测试音频时间窗口"),
+        ]
+
+        let zipURL = try log.exportBundle(
+            appVersion: "1.0.0",
+            build: "167",
+            speechSummary: "Soniox",
+            llmSummary: "codex",
+            keyboardEvents: kb,
+            now: base.addingTimeInterval(130),
+            to: root.appendingPathComponent("out")
+        )
+        let entries = try parseStoredZip(Data(contentsOf: zipURL))
+        let evalData = try #require(entries.first(where: { $0.name == "eval_samples.json" })?.data)
+        let bundle = try JSONDecoder().decode(DiagnosticsEvalBundle.self, from: evalData)
+        #expect(bundle.samples.count == 1)
+        #expect(bundle.samples[0].audioFile == nil)
+    }
+
+    @Test func durationMismatchedAudioSnapshotNotAttached() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-dur-audio-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let audioDir = root.appendingPathComponent("audio", isDirectory: true)
+        try FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
+        let base = Date(timeIntervalSince1970: 1_765_011_000)
+
+        // 1.1s silent WAV captured only 10s after a 6.4s dictation must NOT attach.
+        let rawURL = audioDir.appendingPathComponent("voxt-last-raw.wav")
+        let shortWav = WAV.encode([Float](repeating: 0.0, count: 17_600), sampleRate: 16_000)
+        try shortWav.write(to: rawURL)
+        try FileManager.default.setAttributes([.modificationDate: base.addingTimeInterval(10)], ofItemAtPath: rawURL.path)
+
+        let log = DiagnosticsLog(maxEvents: 50, audioComparisonDir: audioDir)
+        log.setConfig(DiagnosticsConfig(enabled: true, includeTextContent: true, includeAudioDiagnostics: true))
+        let kb: [DictationChannel.KeyboardDiagnosticEntry] = [
+            .init(timestamp: base.addingTimeInterval(-6.4), event: "kb.webkit.start", detail: ""),
+            .init(timestamp: base, event: "kb.webkit.audio", detail: "rawMs=6400 p10=-60.0 p90=-25.0 snr=35.0 clipped=0"),
+            .init(timestamp: base, event: "kb.webkit.text", detail: "raw=长句子测试 | out=长句子测试"),
+        ]
+
+        let zipURL = try log.exportBundle(
+            appVersion: "1.0.0",
+            build: "167",
+            speechSummary: "Soniox",
+            llmSummary: "codex",
+            keyboardEvents: kb,
+            now: base.addingTimeInterval(20),
+            to: root.appendingPathComponent("out")
+        )
+        let entries = try parseStoredZip(Data(contentsOf: zipURL))
+        let evalData = try #require(entries.first(where: { $0.name == "eval_samples.json" })?.data)
+        let bundle = try JSONDecoder().decode(DiagnosticsEvalBundle.self, from: evalData)
+        #expect(bundle.samples.count == 1)
+        #expect(bundle.samples[0].audioFile == nil)
+    }
+
+    @Test func matchingAudioSnapshotWithinTimeAndDurationAttaches() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-match-audio-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let audioDir = root.appendingPathComponent("audio", isDirectory: true)
+        try FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
+        let base = Date(timeIntervalSince1970: 1_765_012_000)
+
+        let rawURL = audioDir.appendingPathComponent("voxt-last-raw.wav")
+        let matchingWav = WAV.encode([Float](repeating: 0.05, count: Int(16_000 * 6.4)), sampleRate: 16_000)
+        try matchingWav.write(to: rawURL)
+        try FileManager.default.setAttributes([.modificationDate: base.addingTimeInterval(5)], ofItemAtPath: rawURL.path)
+
+        let log = DiagnosticsLog(maxEvents: 50, audioComparisonDir: audioDir)
+        log.setConfig(DiagnosticsConfig(enabled: true, includeTextContent: true, includeAudioDiagnostics: true))
+        let kb: [DictationChannel.KeyboardDiagnosticEntry] = [
+            .init(timestamp: base.addingTimeInterval(-6.4), event: "kb.webkit.start", detail: ""),
+            .init(timestamp: base, event: "kb.webkit.audio", detail: "rawMs=6400 p10=-60.0 p90=-25.0 snr=35.0 clipped=0"),
+            .init(timestamp: base, event: "kb.webkit.text", detail: "raw=匹配测试 | out=匹配测试"),
+        ]
+
+        let zipURL = try log.exportBundle(
+            appVersion: "1.0.0",
+            build: "167",
+            speechSummary: "Soniox",
+            llmSummary: "codex",
+            keyboardEvents: kb,
+            now: base.addingTimeInterval(20),
+            to: root.appendingPathComponent("out")
+        )
+        let entries = try parseStoredZip(Data(contentsOf: zipURL))
+        let evalData = try #require(entries.first(where: { $0.name == "eval_samples.json" })?.data)
+        let bundle = try JSONDecoder().decode(DiagnosticsEvalBundle.self, from: evalData)
+        #expect(bundle.samples.count == 1)
+        #expect(bundle.samples[0].audioFile == "audio/raw.wav")
+    }
+
+    @Test func multipleAudioSnapshotsMatchRespectiveSamplesAndIgnoreCleaned() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-multi-audio-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let audioDir = root.appendingPathComponent("audio", isDirectory: true)
+        try FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
+        let t1 = Date(timeIntervalSince1970: 1_765_013_000)
+        let t2 = t1.addingTimeInterval(120)
+
+        let rec2URL = audioDir.appendingPathComponent("recording-2.wav")
+        try WAV.encode([Float](repeating: 0.05, count: 16_000 * 4), sampleRate: 16_000).write(to: rec2URL)
+        try FileManager.default.setAttributes([.modificationDate: t1.addingTimeInterval(2)], ofItemAtPath: rec2URL.path)
+
+        let rawURL = audioDir.appendingPathComponent("voxt-last-raw.wav")
+        try WAV.encode([Float](repeating: 0.05, count: 16_000 * 8), sampleRate: 16_000).write(to: rawURL)
+        try FileManager.default.setAttributes([.modificationDate: t2.addingTimeInterval(3)], ofItemAtPath: rawURL.path)
+
+        let cleanedURL = audioDir.appendingPathComponent("voxt-last-cleaned.wav")
+        try WAV.encode([Float](repeating: 0.05, count: 16_000 * 8), sampleRate: 16_000).write(to: cleanedURL)
+        try FileManager.default.setAttributes([.modificationDate: t2.addingTimeInterval(1)], ofItemAtPath: cleanedURL.path)
+
+        let log = DiagnosticsLog(maxEvents: 50, audioComparisonDir: audioDir)
+        log.setConfig(DiagnosticsConfig(enabled: true, includeTextContent: true, includeAudioDiagnostics: true))
+        let kb: [DictationChannel.KeyboardDiagnosticEntry] = [
+            .init(timestamp: t1.addingTimeInterval(-4), event: "kb.webkit.start", detail: ""),
+            .init(timestamp: t1, event: "kb.webkit.audio", detail: "rawMs=4000 p10=-60.0 p90=-25.0 snr=35.0 clipped=0"),
+            .init(timestamp: t1, event: "kb.webkit.text", detail: "raw=第一段四秒 | out=第一段四秒"),
+            .init(timestamp: t2.addingTimeInterval(-8), event: "kb.webkit.start", detail: ""),
+            .init(timestamp: t2, event: "kb.webkit.audio", detail: "rawMs=8000 p10=-60.0 p90=-25.0 snr=35.0 clipped=0"),
+            .init(timestamp: t2, event: "kb.webkit.text", detail: "raw=第二段八秒 | out=第二段八秒"),
+        ]
+
+        let zipURL = try log.exportBundle(
+            appVersion: "1.0.0",
+            build: "167",
+            speechSummary: "Soniox",
+            llmSummary: "codex",
+            keyboardEvents: kb,
+            now: t2.addingTimeInterval(20),
+            to: root.appendingPathComponent("out")
+        )
+        let entries = try parseStoredZip(Data(contentsOf: zipURL))
+        let evalData = try #require(entries.first(where: { $0.name == "eval_samples.json" })?.data)
+        let bundle = try JSONDecoder().decode(DiagnosticsEvalBundle.self, from: evalData)
+        #expect(bundle.samples.count == 2)
+        #expect(bundle.samples[0].audioFile == "audio/recording-2.wav")
+        #expect(bundle.samples[1].audioFile == "audio/raw.wav")
+        #expect(!bundle.samples.contains(where: { $0.audioFile == "audio/cleaned.wav" }))
+    }
 }
